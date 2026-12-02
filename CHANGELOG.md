@@ -7,6 +7,19 @@ All notable changes to this project are documented here. The format is based on
 Entries are generated from [Conventional Commits](https://www.conventionalcommits.org/)
 by `scripts/release.sh`. Releases before 1.0.0 were not tracked.
 
+## [1.2.0](https://github.com/EvanParish/notify_api_admin_tool/releases/tag/v1.2.0) - 2026-12-02
+
+### Added
+
+- **comm-items:** Search communication items by id, name, or item id
+- **comm-items:** Create communication items from the admin tool
+- **templates:** Add, change, or remove a template's communication item
+- **templates:** Copy templates between services in dev and staging
+
+### Fixed
+
+- **sync:** Remove users deleted upstream from the local cache
+
 ## [1.1.0](https://github.com/EvanParish/notify_api_admin_tool/releases/tag/v1.1.0) - 2026-11-13
 
 ### Added
