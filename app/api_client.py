@@ -176,6 +176,11 @@ class NotificationAPI:
     async def get_communication_items(self) -> list[dict[str, Any]]:
         raise NotImplementedError
 
+    async def create_communication_item(
+        self, name: str, va_profile_item_id: int, default_send_indicator: bool = True
+    ) -> dict[str, Any]:
+        raise NotImplementedError
+
     async def update_communication_item(
         self,
         item_id: str,
@@ -516,6 +521,22 @@ class HttpNotificationAPI(NotificationAPI):
         if isinstance(payload, list):
             return payload
         return payload.get("data") or []
+
+    # No @http_retry: a retried POST after a lost 201 would hit the unique constraints and report a false failure.
+    async def create_communication_item(
+        self, name: str, va_profile_item_id: int, default_send_indicator: bool = True
+    ) -> dict[str, Any]:
+        resp = await self.client.post(
+            f"{self.base_url}/communication-item",
+            json={
+                "name": name,
+                "va_profile_item_id": va_profile_item_id,
+                "default_send_indicator": default_send_indicator,
+            },
+            auth=self._basic_auth,
+        )
+        resp.raise_for_status()
+        return resp.json()
 
     @http_retry
     async def update_communication_item(
@@ -1021,6 +1042,17 @@ class MockNotificationAPI(NotificationAPI):
                 "va_profile_item_id": 2,
             },
         ]
+
+    async def create_communication_item(
+        self, name: str, va_profile_item_id: int, default_send_indicator: bool = True
+    ) -> dict[str, Any]:
+        await asyncio.sleep(self._sleep)
+        return {
+            "id": str(uuid.uuid4()),
+            "name": name,
+            "va_profile_item_id": va_profile_item_id,
+            "default_send_indicator": default_send_indicator,
+        }
 
     async def update_communication_item(
         self,

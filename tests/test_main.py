@@ -3563,6 +3563,28 @@ def test_comm_items_matches_search_handles_missing_fields():
     assert page_comm_items.matches_search(item, "x") is False
 
 
+def test_comm_items_validate_new_item_accepts_and_normalizes():
+    assert page_comm_items.validate_new_item("  Alerts ", 5.0) == ("Alerts", 5)
+    assert page_comm_items.validate_new_item("x" * 255, 2**31 - 1) == ("x" * 255, 2**31 - 1)
+
+
+@pytest.mark.parametrize(
+    ("name", "va_id", "message"),
+    [
+        (None, 1, "Name is required"),
+        ("   ", 1, "Name is required"),
+        ("x" * 256, 1, "Name is required"),
+        ("ok", None, "whole number"),
+        ("ok", 1.5, "whole number"),
+        ("ok", 0, "between 1 and"),
+        ("ok", 2**31, "between 1 and"),
+    ],
+)
+def test_comm_items_validate_new_item_rejects(name, va_id, message):
+    with pytest.raises(ValueError, match=message):
+        page_comm_items.validate_new_item(name, va_id)
+
+
 @pytest.mark.asyncio
 async def test_inbound_numbers_page(initialized_db, mock_config):
     original = _st.config

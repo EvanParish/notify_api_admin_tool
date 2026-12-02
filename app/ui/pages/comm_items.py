@@ -5,7 +5,8 @@ from typing import Any
 import httpx
 from nicegui import ui
 
-from app.repository import list_communication_items, update_communication_item
+from app.repository import list_communication_items, update_communication_item, upsert_communication_items
+from app.ui import state as _st
 from app.ui.helpers import (
     add_copyable_slots,
     add_export_button,
@@ -15,6 +16,7 @@ from app.ui.helpers import (
     model_to_export_dict,
     refresh_if_needed,
 )
+from app.ui.http_errors import format_http_error
 from app.ui.shell import build_shell, ensure_theme_preference
 from app.ui.state import (
     PAGE_RESPONSE_TIMEOUT,
@@ -22,9 +24,24 @@ from app.ui.state import (
     ensure_admin_auth,
     get_view_environment,
     handle_unauthorized,
+    is_env_protected,
     refresh_status_badge,
 )
 from app.ui.sync_handlers import handle_entity_sync, handle_full_sync
+
+MAX_VA_PROFILE_ITEM_ID = 2**31 - 1  # Postgres Integer column in notification-api
+
+
+def validate_new_item(name: str | None, va_profile_item_id: float | None) -> tuple[str, int]:
+    """Mirror notification-api's create rules so obvious mistakes fail before the POST. Raises ValueError."""
+    name = (name or "").strip()
+    if not name or len(name) > 255:
+        raise ValueError("Name is required and must be at most 255 characters")
+    if va_profile_item_id is None or va_profile_item_id != int(va_profile_item_id):
+        raise ValueError("VA Profile Item ID must be a whole number")
+    if not 1 <= int(va_profile_item_id) <= MAX_VA_PROFILE_ITEM_ID:
+        raise ValueError(f"VA Profile Item ID must be between 1 and {MAX_VA_PROFILE_ITEM_ID}")
+    return name, int(va_profile_item_id)
 
 
 def matches_search(item: Any, query: str) -> bool:
@@ -155,6 +172,86 @@ async def communication_items_page() -> None:
 
         update_button.on_click(handle_update_item)
 
+        with ui.dialog() as create_dialog, ui.card().classes("p-6 w-full max-w-lg"):
+            ui.label("Create Communication Item").classes("text-md font-semibold")
+            create_env = ui.select(
+                {env: env.title() for env in _st.config.api_hosts}, value=_st.state.environment, label="Environment"
+            ).classes("w-full")
+            create_env_banner = ui.label("").classes("w-full p-2 rounded text-sm")
+            create_name = ui.input(label="Name").classes("w-full")
+            create_va_profile_id = ui.number(label="VA Profile Item ID", min=1).classes("w-full")
+            create_default_send = ui.checkbox("Default Send Indicator", value=True)
+            create_prod_confirm = ui.checkbox("I confirm creating this item in PRODUCTION")
+            with ui.row().classes("gap-2"):
+                create_submit_button = ui.button("Create Item", color="green")
+                ui.button("Cancel", on_click=create_dialog.close, color="gray")
+
+        async def refresh_create_env_banner(_=None) -> None:  # pragma: no cover
+            env = create_env.value
+            protected = bool(env) and await is_env_protected(env)
+            create_prod_confirm.value = False
+            create_prod_confirm.set_visibility(protected)
+            if protected:
+                create_env_banner.text = f"PRODUCTION ENVIRONMENT -- {env}"
+                create_env_banner.classes(replace="w-full p-2 rounded text-sm bg-red-600 text-white font-bold")
+            else:
+                create_env_banner.text = f"Environment: {env}"
+                create_env_banner.classes(replace="w-full p-2 rounded text-sm bg-gray-200 text-gray-800")
+
+        async def handle_open_create_dialog() -> None:  # pragma: no cover
+            create_env.value = _st.state.environment
+            create_name.value = ""
+            create_va_profile_id.value = None
+            create_default_send.value = True
+            await refresh_create_env_banner()
+            create_dialog.open()
+
+        async def handle_create_item() -> None:  # pragma: no cover
+            environment = create_env.value
+            if not environment:
+                ui.notify("Select an environment", color="red")
+                return
+            try:
+                name, va_profile_id = validate_new_item(create_name.value, create_va_profile_id.value)
+            except ValueError as exc:
+                ui.notify(str(exc), color="red")
+                return
+            # Re-resolved at submit so a stale banner can't skip the confirmation.
+            if await is_env_protected(environment) and not create_prod_confirm.value:
+                ui.notify("Confirm the production checkbox to create this item", color="red")
+                return
+            if not await ensure_admin_auth(environment, sync_label):
+                return
+            api = await build_api_client(environment)
+            try:
+                created = await api.create_communication_item(
+                    name, va_profile_id, default_send_indicator=create_default_send.value
+                )
+            except httpx.HTTPStatusError as exc:
+                if exc.response is not None and exc.response.status_code == 401:
+                    handle_unauthorized(sync_label, environment)
+                    return
+                ui.notify(f"Failed to create communication item: {format_http_error(exc)}", color="red")
+                return
+            except httpx.TimeoutException:
+                ui.notify(
+                    "Request timed out; the item may have been created. Sync before retrying.",
+                    color="warning",
+                    timeout=0,
+                    close_button=True,
+                )
+                return
+            except Exception as exc:  # noqa: BLE001 - surface any failure in the UI
+                ui.notify(f"Error creating communication item: {exc}", color="red")
+                return
+            await upsert_communication_items([created], environment)
+            ui.notify("Communication item created", color="green")
+            create_dialog.close()
+            await refresh_if_needed(render_table)
+
+        create_env.on_value_change(refresh_create_env_banner)
+        create_submit_button.on_click(handle_create_item)
+
         async def handle_sync_communication_items() -> None:  # pragma: no cover
             if await handle_entity_sync(
                 ["sync_communication_items"],
@@ -211,6 +308,7 @@ async def communication_items_page() -> None:
             ]
             with ui.row().classes("w-full items-center"):
                 ui.button("Sync Communication Items", on_click=handle_sync_communication_items)
+                ui.button("Create Item", on_click=handle_open_create_dialog, color="green")
                 ui.button(
                     "Manage Selected Item",
                     on_click=handle_open_manage_dialog,

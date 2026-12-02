@@ -2117,6 +2117,54 @@ def _ok_post_response(body):
 
 
 @pytest.mark.asyncio
+async def test_http_api_create_communication_item():
+    api = HttpNotificationAPI("https://api.example.com")
+    body = {"id": "new-id", "name": "Item", "va_profile_item_id": 7, "default_send_indicator": False}
+    with patch.object(api.client, "post", return_value=_ok_post_response(body)) as mock_post:
+        result = await api.create_communication_item("Item", 7, default_send_indicator=False)
+    mock_post.assert_called_once_with(
+        "https://api.example.com/communication-item",
+        json={"name": "Item", "va_profile_item_id": 7, "default_send_indicator": False},
+        auth=None,
+    )
+    assert result == body
+
+
+@pytest.mark.asyncio
+async def test_http_api_create_communication_item_does_not_retry_timeout():
+    # A retried POST after a lost 201 would report a false duplicate error.
+    api = HttpNotificationAPI("https://api.example.com")
+    with (
+        patch.object(api.client, "post", side_effect=httpx.ReadTimeout("t")) as mock_post,
+        pytest.raises(httpx.ReadTimeout),
+    ):
+        await api.create_communication_item("Item", 7)
+    assert mock_post.call_count == 1
+
+
+@pytest.mark.asyncio
+async def test_http_api_create_communication_item_raises_http_error():
+    api = HttpNotificationAPI("https://api.example.com")
+    resp = MagicMock()
+    resp.raise_for_status.side_effect = httpx.HTTPStatusError("dup", request=MagicMock(), response=MagicMock())
+    with patch.object(api.client, "post", return_value=resp), pytest.raises(httpx.HTTPStatusError):
+        await api.create_communication_item("Item", 7)
+
+
+@pytest.mark.asyncio
+async def test_mock_api_create_communication_item():
+    result = await MockNotificationAPI().create_communication_item("Item", 3)
+    assert result["id"] and result["name"] == "Item"
+    assert result["va_profile_item_id"] == 3 and result["default_send_indicator"] is True
+
+
+@pytest.mark.asyncio
+async def test_base_api_create_communication_item_raises():
+    with pytest.raises(NotImplementedError):
+        await NotificationAPI().create_communication_item("Item", 1)
+
+
+@pytest.mark.asyncio
 async def test_http_api_create_sms_sender_with_inbound_number():
     api = HttpNotificationAPI("https://api.example.com")
     with patch.object(api.client, "post", return_value=_ok_post_response({"id": "s"})) as mock_post:
