@@ -2151,6 +2151,82 @@ async def test_base_api_update_template_communication_item_raises():
         await NotificationAPI().update_template_communication_item("svc-1", "t1", None)
 
 
+# --- template copy endpoints ---
+
+
+@pytest.mark.asyncio
+async def test_http_api_get_template():
+    api = HttpNotificationAPI("https://api.example.com")
+    with patch.object(api.client, "get", return_value=_ok_post_response({"data": {"id": "t1"}})) as mock_get:
+        assert await api.get_template("svc-1", "t1") == {"id": "t1"}
+    mock_get.assert_called_once_with("https://api.example.com/service/svc-1/template/t1", auth=None)
+
+
+@pytest.mark.asyncio
+async def test_http_api_create_template_sends_admin_user_as_created_by():
+    api = HttpNotificationAPI("https://api.example.com", basic_username="admin-uuid", basic_password="pw")
+    with patch.object(api.client, "post", return_value=_ok_post_response({"data": {"id": "new"}})) as mock_post:
+        assert await api.create_template("svc-2", {"name": "N", "service": "svc-2"}) == {"id": "new"}
+    args, kwargs = mock_post.call_args
+    assert args == ("https://api.example.com/service/svc-2/template",)
+    assert kwargs["json"] == {"name": "N", "service": "svc-2", "created_by": "admin-uuid"}
+    assert kwargs["auth"] is api._basic_auth
+
+
+@pytest.mark.asyncio
+async def test_http_api_create_template_does_not_retry_read_timeout():
+    # The create may have landed; a retry could make a duplicate when name checks are off.
+    api = HttpNotificationAPI("https://api.example.com")
+    with (
+        patch.object(api.client, "post", side_effect=httpx.ReadTimeout("t")) as mock_post,
+        pytest.raises(httpx.ReadTimeout),
+    ):
+        await api.create_template("svc-2", {"name": "N"})
+    assert mock_post.call_count == 1
+
+
+@pytest.mark.asyncio
+async def test_http_api_redact_template_body():
+    api = HttpNotificationAPI("https://api.example.com", basic_username="admin-uuid", basic_password="pw")
+    with patch.object(api.client, "post", return_value=_ok_post_response(None)) as mock_post:
+        assert await api.redact_template("svc-2", "t9") is None
+    args, kwargs = mock_post.call_args
+    assert args == ("https://api.example.com/service/svc-2/template/t9",)
+    assert kwargs["json"] == {"redact_personalisation": True, "created_by": "admin-uuid"}
+
+
+@pytest.mark.asyncio
+async def test_mock_api_get_template():
+    tmpl = await MockNotificationAPI().get_template("svc-1", "tmpl-sms-1")
+    assert tmpl["template_type"] == "sms"
+    assert tmpl["archived"] is False and tmpl["hidden"] is False
+
+
+@pytest.mark.asyncio
+async def test_mock_api_get_template_missing_is_404():
+    with pytest.raises(httpx.HTTPStatusError) as excinfo:
+        await MockNotificationAPI().get_template("svc-1", "nope")
+    assert excinfo.value.response.status_code == 404
+
+
+@pytest.mark.asyncio
+async def test_mock_api_create_and_redact_template():
+    api = MockNotificationAPI()
+    created = await api.create_template("svc-2", {"name": "N"})
+    assert created["name"] == "N" and created["service"] == "svc-2" and created["id"]
+    assert await api.redact_template("svc-2", created["id"]) is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("method", "args"),
+    [("get_template", ("s", "t")), ("create_template", ("s", {})), ("redact_template", ("s", "t"))],
+)
+async def test_base_api_template_copy_methods_raise(method, args):
+    with pytest.raises(NotImplementedError):
+        await getattr(NotificationAPI(), method)(*args)
+
+
 @pytest.mark.asyncio
 async def test_http_api_create_communication_item():
     api = HttpNotificationAPI("https://api.example.com")

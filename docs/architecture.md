@@ -41,6 +41,7 @@ app/
     ├── callback_helpers.py  Service callback validation, payload building
     ├── http_errors.py       API error normalization (extract_error_message, format_http_error)
     ├── permission_helpers.py Service permission classification, diffing, confirmation tiers, audit records
+    ├── template_copy_helpers.py Dev/staging-only template copy between services: guard, copy logic, audit
     ├── artifacts.py         Timestamped JSON artifact write/atomic-rewrite (NiceGUI-free)
     └── pages/               One file per @ui.page route (15 pages, including the What's New changelog page)
 ```
@@ -237,6 +238,12 @@ Service Callbacks (`/service-callbacks`) additionally supports create, edit, and
 * `classify_change()` returns a `ConfirmationTier`. Production removals reach `CRITICAL`, which the dialog gates behind `is_challenge_satisfied()` — an exact typed service name plus one acknowledgement per removed permission. Full tier matrix: `docs/superpowers/specs/2026-09-10-service-permissions-update-design.md`.
 * `build_audit_payload()` / `write_permission_audit()` record the pre-change permission set to `data/permission_changes/` **before** the update is sent, so the rollback value survives a crash or an ambiguous 500, then rewrite it in place with the verified outcome. The record's `error` field is passed through `http_errors.redact_error_message`. Scope of that guarantee, precisely: the structured fields are credential-free by construction, and the free-text `error` field is redacted for the names in `SENSITIVE_ERROR_FIELDS`. It is not a general secret scrubber — a credential echoed under a name outside that tuple would still reach disk, which is why the tuple is deliberately wider than what notification-api is known to echo today.
 * `app/ui/artifacts.py` — `write_json_artifact()` and `rewrite_json_artifact()`. The rewrite is atomic (temp file in the same directory, then `os.replace`), because truncate-then-write would destroy the very record it was updating if the write failed. Imports no NiceGUI, which is why `permission_helpers` can use it. `helpers.write_send_results()` delegates here. Both writers produce **0600 files in a 0700 directory**: `data/send_response/` holds plaintext recipient email addresses and personalisation payloads, which is PII. The directory mode is applied with an explicit `chmod` as well as `makedirs(mode=0o700)`, because `exist_ok=True` will not tighten a directory an earlier version already created at 0755. The file is created with `O_EXCL`, so a same-microsecond timestamp collision raises `FileExistsError` rather than truncating an existing audit record; there is deliberately no retry.
+
+### 7. Template Copy (dev and staging only)
+
+* `app/ui/template_copy_helpers.py` — copies templates from one service to another within the SAME environment. Copying in perf or production would bypass portal template promotion, so `copy_block_reason()` refuses unless all three hold: the environment name is dev/development/staging/stage (hard-coded, not configurable — `NON_PRODUCTION_ENVIRONMENTS` includes perf and can be overridden), the name is not protected, and the client that will send the requests targets `https://` on a known dev/staging host. The host check is the only one that stops `dev` pointed at a production URL from the Settings page; it reads the client itself, so nothing changes between check and use, and parses with `httpx.URL` so it agrees with the request. `localhost` is refused because tunnelled production answers there.
+* The Templates page dialog requires a Preview (live reads, no writes), then the exact target service name typed, before Copy; Copy is refused if the selection changed since the preview, and the guard is re-checked at submit.
+* `execute_copy()` writes an old-id → new-id audit record to `data/template_copies/` before the first request and atomically rewrites it after each template.
 
 ## 6. Running Environment
 

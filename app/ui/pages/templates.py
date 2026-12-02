@@ -10,7 +10,9 @@ from app.repository import (
     list_services,
     list_templates,
     update_template_communication_item,
+    upsert_templates,
 )
+from app.ui import state as _st
 from app.ui.helpers import (
     add_comm_item_context_menu,
     add_copyable_slots,
@@ -27,6 +29,7 @@ from app.ui.helpers import (
     truncate_text,
 )
 from app.ui.http_errors import format_http_error
+from app.ui.permission_helpers import validate_typed_challenge
 from app.ui.shell import build_shell, ensure_theme_preference
 from app.ui.state import (
     PAGE_RESPONSE_TIMEOUT,
@@ -38,6 +41,14 @@ from app.ui.state import (
     refresh_status_badge,
 )
 from app.ui.sync_handlers import handle_entity_sync, handle_full_sync
+from app.ui.template_copy_helpers import (
+    client_base_url,
+    copy_block_reason,
+    copy_templates,
+    execute_copy,
+    format_results,
+    is_copy_environment,
+)
 
 NO_COMM_ITEM = "__none__"  # select value for "no communication item"; a None select value means "nothing picked"
 
@@ -189,6 +200,190 @@ async def templates_page() -> None:
 
         comm_save_button.on_click(handle_save_comm_item)
 
+        # ------------------------------------------------------------------
+        # Copy templates to another service in the same dev/staging environment.
+        # Logic and the production guard live in app/ui/template_copy_helpers.py.
+        # Flow: pick -> Preview (live reads, no writes) -> type the target service name -> Copy.
+        # ------------------------------------------------------------------
+        copy_preview: dict[str, Any] = {}
+        copy_service_names: dict[str, str] = {}
+        # Set synchronously: button.disable() is a client round-trip, so two fast clicks could both run.
+        copy_in_flight: dict[str, bool] = {}
+
+        with ui.dialog() as copy_dialog, ui.card().classes("p-6 w-full max-w-2xl"):
+            ui.label("Copy Templates to Another Service").classes("text-md font-semibold")
+            ui.label(
+                "Creates NEW templates in the target service, in the same environment. Dev and staging only. "
+                "The source templates are not changed."
+            ).classes("text-sm")
+            copy_env_select = ui.select([], label="Environment").classes("w-full")
+            copy_source_select = ui.select({}, label="Source service", with_input=True).classes("w-full")
+            copy_ids_select = (
+                ui.select({}, label="Templates to copy", with_input=True, multiple=True)
+                .props("use-chips")
+                .classes("w-full")
+            )
+            copy_target_select = ui.select({}, label="Target service", with_input=True).classes("w-full")
+            copy_preview_button = ui.button("Preview (makes no changes)", color="primary")
+            copy_results_label = ui.label("").classes("whitespace-pre-wrap text-sm font-mono")
+            with ui.column().classes("gap-2 w-full") as copy_confirm_section:
+                copy_confirm_hint = ui.label("").classes("whitespace-pre-wrap text-sm text-red-600 font-semibold")
+                copy_confirm_input = ui.input(label="Type the exact target service name").classes("w-full")
+                copy_execute_button = ui.button("Copy", color="negative")
+            ui.button("Close", on_click=copy_dialog.close, color="gray")
+        copy_confirm_section.set_visibility(False)
+
+        def copy_selection_key() -> tuple:  # pragma: no cover
+            return (
+                copy_env_select.value,
+                copy_source_select.value,
+                tuple(copy_ids_select.value or ()),
+                copy_target_select.value,
+            )
+
+        def reset_copy_preview() -> None:  # pragma: no cover
+            copy_preview.clear()
+            copy_results_label.text = ""
+            copy_confirm_input.value = ""
+            copy_confirm_section.set_visibility(False)
+
+        async def handle_copy_env_change(_e=None) -> None:  # pragma: no cover
+            env = copy_env_select.value
+            services = await list_services(env) if env else []
+            copy_service_names.clear()
+            copy_service_names.update({svc.id: svc.name for svc in services})
+            options = {svc.id: format_service_label(svc) for svc in services}
+            for select in (copy_source_select, copy_target_select):
+                select.value = None
+                select.set_options(options)
+            copy_ids_select.value = []
+            copy_ids_select.set_options({})
+            reset_copy_preview()
+
+        async def handle_copy_source_change(_e=None) -> None:  # pragma: no cover
+            env, source = copy_env_select.value, copy_source_select.value
+            rows = await list_templates(source, environment=env) if env and source else []
+            copy_ids_select.value = []
+            copy_ids_select.set_options(
+                {t.id: f"{t.name} ({t.template_type})" for t in rows if not t.archived and not t.hidden}
+            )
+            reset_copy_preview()
+
+        async def handle_open_copy_dialog() -> None:  # pragma: no cover
+            envs = [env for env in _st.config.api_hosts if is_copy_environment(env)]
+            if not envs:
+                ui.notify("Template copy is only available in dev and staging.", color="warning")
+                return
+            copy_env_select.value = None
+            copy_env_select.set_options(envs)
+            await handle_copy_env_change()
+            copy_dialog.open()
+
+        async def guarded_copy_client(env: str):  # pragma: no cover
+            """The API client for *env*, or None (after notifying) when copying there is refused."""
+            if not await ensure_admin_auth(env, sync_label):
+                return None
+            api = await build_api_client(env)
+            reason = copy_block_reason(env, api, _st.config.non_production_environments)
+            if reason:
+                ui.notify(reason, color="red", timeout=0, close_button=True)
+                return None
+            return api
+
+        def notify_copy_error(exc: Exception, env: str, prefix: str) -> None:  # pragma: no cover
+            if isinstance(exc, httpx.HTTPStatusError):
+                if exc.response is not None and exc.response.status_code == 401:
+                    handle_unauthorized(sync_label, env)
+                    return
+                ui.notify(f"{prefix}: {format_http_error(exc)}", color="red", timeout=0, close_button=True)
+                return
+            ui.notify(f"{prefix}: {exc}", color="red", timeout=0, close_button=True)
+
+        async def handle_copy_preview() -> None:  # pragma: no cover
+            reset_copy_preview()
+            key = copy_selection_key()
+            env, source, ids, target = key
+            if not (env and source and ids and target):
+                ui.notify("Pick an environment, a source service, templates and a target service", color="warning")
+                return
+            api = await guarded_copy_client(env)
+            if api is None:
+                return
+            try:
+                results = await copy_templates(
+                    api, source_service_id=source, target_service_id=target, template_ids=ids, apply=False
+                )
+            except Exception as exc:  # noqa: BLE001 - surface any failure in the UI
+                notify_copy_error(exc, env, "Preview failed")
+                return
+            copy_results_label.text = format_results(results)
+            planned = sum(r.status == "planned" for r in results)
+            if not planned:
+                ui.notify("Nothing to copy: every template was skipped or failed.", color="warning")
+                return
+            target_name = copy_service_names.get(target, "")
+            copy_preview.update(key=key, planned=planned, target_name=target_name)
+            copy_confirm_hint.text = (
+                f"This CREATES {planned} new template(s) in {target_name or '(unnamed service)'} ({target}), "
+                f"environment {env} -> {client_base_url(api)}.\n"
+                "This tool cannot delete them afterwards.\n"
+                f"Type the target service name exactly to continue: {target_name}"
+            )
+            copy_execute_button.text = f"Create {planned} template(s) in {target_name}"
+            copy_confirm_section.set_visibility(True)
+
+        async def handle_copy_execute() -> None:  # pragma: no cover
+            if copy_in_flight.get("busy"):
+                ui.notify("A template copy is already running.", color="red")
+                return
+            preview = dict(copy_preview)
+            if not preview or preview["key"] != copy_selection_key():
+                ui.notify("The selection changed since the preview. Run Preview again.", color="red")
+                return
+            if not validate_typed_challenge(copy_confirm_input.value, preview["target_name"]):
+                ui.notify("Type the target service name exactly to confirm.", color="red")
+                return
+            env, source, ids, target = preview["key"]
+            copy_in_flight["busy"] = True
+            copy_execute_button.disable()
+            try:
+                api = await guarded_copy_client(env)  # re-checked at submit, against the client that sends
+                if api is None:
+                    return
+                try:
+                    results, audit_path = await execute_copy(
+                        api, environment=env, source_service_id=source, target_service_id=target, template_ids=list(ids)
+                    )
+                except Exception as exc:  # noqa: BLE001 - surface any failure in the UI
+                    notify_copy_error(exc, env, "Copy stopped. Check the target service and the audit record")
+                    return
+                created = [r.created for r in results if r.created]
+                if created:
+                    await upsert_templates(created, env, target)
+                copy_preview.clear()
+                copy_confirm_section.set_visibility(False)
+                copy_results_label.text = f"{format_results(results)}\nAudit record: {audit_path}"
+                if any(r.status == "failed" for r in results):
+                    ui.notify(
+                        f"Created {len(created)} template(s); some FAILED. See the results.",
+                        color="red",
+                        timeout=0,
+                        close_button=True,
+                    )
+                else:
+                    ui.notify(f"Created {len(created)} template(s)", color="green")
+                await refresh_if_needed(render_table)
+            finally:
+                copy_in_flight["busy"] = False
+                copy_execute_button.enable()
+
+        copy_env_select.on_value_change(handle_copy_env_change)
+        copy_source_select.on_value_change(handle_copy_source_change)
+        copy_ids_select.on_value_change(lambda _: reset_copy_preview())
+        copy_target_select.on_value_change(lambda _: reset_copy_preview())
+        copy_preview_button.on_click(handle_copy_preview)
+        copy_execute_button.on_click(handle_copy_execute)
+
         @ui.refreshable
         async def render_table() -> None:  # pragma: no cover
             service_name_map = build_service_name_map(await list_services(get_view_environment()))
@@ -270,6 +465,7 @@ async def templates_page() -> None:
             with ui.row().classes("w-full items-center"):
                 ui.button("Sync Templates", on_click=handle_sync_templates)
                 ui.button("Manage Communication Item", on_click=handle_open_comm_dialog, color="primary")
+                ui.button("Copy Templates", on_click=handle_open_copy_dialog, color="primary")
                 ui.space()
                 add_export_button(
                     table_rows,

@@ -27,6 +27,7 @@ from app.repository import (
 )
 from app.ui.artifacts import SEND_RESULTS_DIR, describe_unwritable_paths
 from app.ui.permission_helpers import PERMISSION_CHANGES_DIR, is_protected_environment
+from app.ui.template_copy_helpers import TEMPLATE_COPIES_DIR
 
 logger = logging.getLogger(__name__)
 
@@ -94,6 +95,7 @@ def required_writable_paths() -> list[str]:
     return [
         os.path.dirname(os.path.abspath(config.database_path)),
         PERMISSION_CHANGES_DIR,
+        TEMPLATE_COPIES_DIR,
         SEND_RESULTS_DIR,
         os.environ.get("NICEGUI_STORAGE_PATH", ".nicegui"),
     ]

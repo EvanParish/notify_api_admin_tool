@@ -108,6 +108,15 @@ class NotificationAPI:
     async def get_templates(self, service_id: str) -> list[dict[str, Any]]:
         raise NotImplementedError
 
+    async def get_template(self, service_id: str, template_id: str) -> dict[str, Any]:
+        raise NotImplementedError
+
+    async def create_template(self, service_id: str, body: dict[str, Any]) -> dict[str, Any]:
+        raise NotImplementedError
+
+    async def redact_template(self, service_id: str, template_id: str) -> None:
+        raise NotImplementedError
+
     async def get_api_keys(self, service_id: str, include_revoked: bool = False) -> list[dict[str, Any]]:
         raise NotImplementedError
 
@@ -266,6 +275,9 @@ class HttpNotificationAPI(NotificationAPI):
     ) -> None:
         self.base_url = base_url.rstrip("/")
         self.client = httpx.AsyncClient(timeout=timeout)
+        # notification-api's Basic Auth username IS the platform admin's user id, which is
+        # what the template endpoints want as created_by.
+        self._admin_user_id = basic_username
         self._basic_auth: httpx.Auth | None = None
         if basic_username and basic_password:
             self._basic_auth = httpx.BasicAuth(basic_username, basic_password)
@@ -333,6 +345,36 @@ class HttpNotificationAPI(NotificationAPI):
         resp = await self.client.get(f"{self.base_url}/service/{service_id}/template", auth=self._basic_auth)
         resp.raise_for_status()
         return resp.json().get("data", [])
+
+    @http_retry
+    async def get_template(self, service_id: str, template_id: str) -> dict[str, Any]:
+        resp = await self.client.get(
+            f"{self.base_url}/service/{service_id}/template/{template_id}", auth=self._basic_auth
+        )
+        resp.raise_for_status()
+        return resp.json()["data"]
+
+    # Connect-only: with CHECK_TEMPLATE_NAME_EXISTS_ENABLED off, a retry after a lost 201 creates a duplicate.
+    @http_retry_connect_only
+    async def create_template(self, service_id: str, body: dict[str, Any]) -> dict[str, Any]:
+        # created_by is required by the schema; the API overwrites it with the authenticated admin anyway.
+        resp = await self.client.post(
+            f"{self.base_url}/service/{service_id}/template",
+            json={**body, "created_by": self._admin_user_id},
+            auth=self._basic_auth,
+        )
+        resp.raise_for_status()
+        return resp.json()["data"]
+
+    @http_retry  # Idempotent: the API returns 200 without a new version when already redacted.
+    async def redact_template(self, service_id: str, template_id: str) -> None:
+        # The one update that requires created_by; the API rejects it on every other update.
+        resp = await self.client.post(
+            f"{self.base_url}/service/{service_id}/template/{template_id}",
+            json={"redact_personalisation": True, "created_by": self._admin_user_id},
+            auth=self._basic_auth,
+        )
+        resp.raise_for_status()
 
     @http_retry
     async def get_api_keys(self, service_id: str, include_revoked: bool = False) -> list[dict[str, Any]]:
@@ -862,6 +904,21 @@ class MockNotificationAPI(NotificationAPI):
                 "communication_item_id": None,
             },
         ]
+
+    async def get_template(self, service_id: str, template_id: str) -> dict[str, Any]:
+        for tmpl in await self.get_templates(service_id):
+            if tmpl["id"] == template_id:
+                # The single-template GET returns template_type, archived and hidden, unlike the list fixture.
+                return {**tmpl, "template_type": tmpl["type"], "archived": False, "hidden": False}
+        request = httpx.Request("GET", f"mock://service/{service_id}/template/{template_id}")
+        raise httpx.HTTPStatusError("404 Not Found", request=request, response=httpx.Response(404, request=request))
+
+    async def create_template(self, service_id: str, body: dict[str, Any]) -> dict[str, Any]:
+        await asyncio.sleep(self._sleep)
+        return {**body, "id": str(uuid.uuid4()), "service": service_id, "version": 1}
+
+    async def redact_template(self, service_id: str, template_id: str) -> None:
+        await asyncio.sleep(self._sleep)
 
     async def get_api_keys(self, service_id: str, include_revoked: bool = False) -> list[dict[str, Any]]:
         await asyncio.sleep(self._sleep)

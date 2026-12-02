@@ -5485,6 +5485,7 @@ class TestStartupWritabilityCheck:
 
         assert str(tmp_path / "sub") in paths
         assert "data/permission_changes" in paths
+        assert "data/template_copies" in paths
         assert "data/send_response" in paths
         assert "/somewhere/.nicegui" in paths
 
@@ -6291,3 +6292,132 @@ async def test_check_api_online_returns_healthcheck_result(healthy):
             assert await _st.check_api_online("development") is healthy
     finally:
         _st.config.use_mock_api = original
+
+
+class TestTemplateCopyDialog:
+    """Drives the Copy Templates dialog in mock mode. Its handlers are pragma: no cover, so this is the check."""
+
+    MOD = "app.ui.pages.templates"
+
+    @pytest.fixture(autouse=True)
+    def _state(self, mock_config):
+        original = (_st.config, _st.state)
+        _st.config = mock_config
+        _st.state = SharedTestState(environment="development")
+        yield
+        _st.config, _st.state = original
+        _st._active_api_clients.clear()
+
+    @pytest.fixture
+    async def rec(self, initialized_db, tmp_path):
+        from functools import partial
+
+        from app.ui.template_copy_helpers import execute_copy
+
+        services = [
+            SimpleNamespace(id="svc-1", name="Source Svc", environment="development"),
+            SimpleNamespace(id="svc-2", name="Target Svc", environment="development"),
+        ]
+        source_rows = [
+            SimpleNamespace(
+                id="tmpl-email-1", name="Welcome Email", template_type="email", archived=False, hidden=False
+            ),
+            SimpleNamespace(id="old", name="Old", template_type="email", archived=True, hidden=False),
+        ]
+        original_get_templates = MockNotificationAPI.get_templates
+
+        async def get_templates(api, service_id):
+            # Empty target, so the mock's fixed source templates are not name clashes.
+            return await original_get_templates(api, service_id) if service_id == "svc-1" else []
+
+        self.upsert = AsyncMock()
+        self.audit_dir = tmp_path / "copies"
+        extra = [
+            patch(f"{self.MOD}.list_services", new_callable=AsyncMock, return_value=services),
+            patch(
+                f"{self.MOD}.list_templates",
+                new_callable=AsyncMock,
+                side_effect=lambda svc=None, _type=None, environment=None: source_rows if svc == "svc-1" else [],
+            ),
+            patch(f"{self.MOD}.upsert_templates", self.upsert),
+            patch(f"{self.MOD}.refresh_if_needed", new_callable=AsyncMock),
+            patch(f"{self.MOD}.execute_copy", partial(execute_copy, directory=str(self.audit_dir))),
+            patch.object(MockNotificationAPI, "get_templates", get_templates),
+        ]
+        with _record_page(self.MOD, extra) as recorder:
+            await page_templates.templates_page()
+            yield recorder
+
+    @staticmethod
+    def _button_handler(rec, text):
+        (button,) = rec.by_text(text)
+        return button.on_click.call_args[0][0]
+
+    @staticmethod
+    def _last_notify():
+        return page_templates.ui.notify.call_args[0][0]
+
+    async def _preview(self, rec):
+        open_dialog = next(kw["on_click"] for args, kw, _ in rec.created if args and args[0] == "Copy Templates")
+        await open_dialog()
+        env = rec.by_label("Environment")
+        env.set_options.assert_called_with(["development", "staging"])
+        env.value = "development"
+        await env.handlers[0](None)
+        source = rec.by_label("Source service")
+        source.value = "svc-1"
+        await source.handlers[0](None)
+        ids = rec.by_label("Templates to copy")
+        ids.set_options.assert_called_with({"tmpl-email-1": "Welcome Email (email)"})  # archived excluded
+        ids.value = ["tmpl-email-1"]
+        rec.by_label("Target service").value = "svc-2"
+        await self._button_handler(rec, "Preview (makes no changes)")()
+
+    async def test_copy_requires_preview_and_exact_target_name(self, rec):
+        execute = self._button_handler(rec, "Copy")
+        confirm = rec.by_label("Type the exact target service name")
+
+        await execute()
+        assert "Run Preview again" in self._last_notify()
+
+        await self._preview(rec)
+        results_label = next(w for args, _, w in rec.created if args == ("",) and "[PLANNED]" in str(w.text))
+        assert "Welcome Email" in results_label.text
+        assert rec.by_text("Copy")[0].text == "Create 1 template(s) in Target Svc"
+
+        for typed in ("", "target svc", "Source Svc"):
+            confirm.value = typed
+            await execute()
+            assert "Type the target service name exactly" in self._last_notify()
+        self.upsert.assert_not_called()
+
+        confirm.value = "Target Svc"
+        await execute()
+        assert self._last_notify() == "Created 1 template(s)"
+        created, env, target = self.upsert.call_args[0]
+        assert (env, target) == ("development", "svc-2")
+        assert created[0]["name"] == "Welcome Email" and created[0]["service"] == "svc-2"
+        assert "[CREATED]" in results_label.text and "Audit record:" in results_label.text
+        (audit,) = self.audit_dir.iterdir()
+        assert json.loads(audit.read_text())["outcome"] == "completed"
+
+    async def test_copy_refuses_a_selection_changed_after_preview(self, rec):
+        await self._preview(rec)
+        rec.by_label("Target service").value = "svc-1"
+        rec.by_label("Type the exact target service name").value = "Target Svc"
+        await self._button_handler(rec, "Copy")()
+        assert "selection changed" in self._last_notify()
+        self.upsert.assert_not_called()
+
+    async def test_preview_refuses_dev_pointed_at_a_non_dev_host(self, rec):
+        _st.config.use_mock_api = False  # mock_config points development at http://dev.test.com
+        with patch.object(HttpNotificationAPI, "get_service", new_callable=AsyncMock) as get_service:
+            await self._preview(rec)
+        assert "only runs against https://" in self._last_notify()
+        get_service.assert_not_called()
+
+    async def test_open_without_dev_or_staging_configured(self, rec):
+        _st.config.api_hosts = {"perf": "https://sandbox-api.va.gov", "production": "https://api.va.gov"}
+        open_dialog = next(kw["on_click"] for args, kw, _ in rec.created if args and args[0] == "Copy Templates")
+        await open_dialog()
+        assert "only available in dev and staging" in self._last_notify()

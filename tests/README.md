@@ -31,6 +31,7 @@ uv run pytest tests/ --cov=app --cov-report=html         # browse htmlcov/index.
 | `test_sync.py` | `SyncManager` pulling each entity into the cache |
 | `test_sync_handlers.py` | `handle_entity_sync` and `handle_full_sync` |
 | `test_sync_progress.py` | `SyncProgress` counting and throttling |
+| `test_template_copy_helpers.py` | Template copy: the dev/staging guard, skip rules, redaction, and the audit record |
 | `test_utils.py` | Placeholder extraction and recipient validation |
 | `test_version.py` | App version and release notes, and that `CHANGELOG.md`, `pyproject.toml`, and the Dockerfile agree |
 | `testing_data.py` | Sample API payloads used by the sync tests |
