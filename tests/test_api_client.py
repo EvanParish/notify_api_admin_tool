@@ -990,6 +990,39 @@ async def test_http_api_get_users_data_key():
         assert result == [{"id": "u2"}]
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "payload",
+    [
+        {},
+        {"data": None},
+        {"result": "error", "message": "boom"},
+        "not json object",
+        {"data": [{"id": "u1"}], "links": {"next": "/user?page=2"}},
+    ],
+)
+async def test_http_api_get_users_rejects_incomplete_response(payload):
+    # sync prunes users missing from this list, so a partial or unrecognized body must not look like "no users".
+    api = HttpNotificationAPI("https://api.example.com")
+    mock_response = MagicMock()
+    mock_response.json.return_value = payload
+    mock_response.raise_for_status = MagicMock()
+
+    with patch.object(api.client, "get", return_value=mock_response), pytest.raises(ValueError):
+        await api.get_users()
+
+
+@pytest.mark.asyncio
+async def test_http_api_get_users_accepts_empty_data_and_last_page():
+    api = HttpNotificationAPI("https://api.example.com")
+    mock_response = MagicMock()
+    mock_response.json.return_value = {"data": [], "links": {}}
+    mock_response.raise_for_status = MagicMock()
+
+    with patch.object(api.client, "get", return_value=mock_response):
+        assert await api.get_users() == []
+
+
 # --- get_provider_details response formats ---
 
 

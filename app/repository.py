@@ -1012,6 +1012,9 @@ async def upsert_users(
                 organisations=user.get("organisations"),
             )
             await session.merge(record)
+        # raw is the complete remote list, so cached users missing from it were deleted upstream.
+        keep_ids = [user["id"] for user in raw if user.get("id")]
+        await session.execute(delete(User).where(User.environment == environment, User.id.not_in(keep_ids)))
         await session.commit()
     _invalidate_user_cache()
 

@@ -1050,6 +1050,33 @@ async def test_upsert_users_encrypts_name_and_email(initialized_db):
 
 
 @pytest.mark.asyncio
+async def test_upsert_users_prunes_missing_users_per_environment(initialized_db):
+    encryption = EncryptionManager("test-key", salt_provider=DbSaltProvider())
+    users = [{"id": "u1", "email_address": "a@test.com"}, {"id": "u2", "email_address": "b@test.com"}]
+    await upsert_users(users, "dev", encryption=encryption)
+    await upsert_users(users, "staging", encryption=encryption)
+
+    await upsert_users([users[0]], "dev", encryption=encryption)
+
+    async with get_session() as session:
+        ids = {(u.id, u.environment) for u in (await session.execute(select(User))).scalars()}
+    assert ids == {("u1", "dev"), ("u1", "staging"), ("u2", "staging")}
+
+
+@pytest.mark.asyncio
+async def test_upsert_users_empty_list_prunes_only_that_environment(initialized_db):
+    encryption = EncryptionManager("test-key", salt_provider=DbSaltProvider())
+    await upsert_users([{"id": "u1"}], "dev", encryption=encryption)
+    await upsert_users([{"id": "u1"}], "staging", encryption=encryption)
+
+    await upsert_users([], "dev", encryption=encryption)
+
+    async with get_session() as session:
+        ids = {(u.id, u.environment) for u in (await session.execute(select(User))).scalars()}
+    assert ids == {("u1", "staging")}
+
+
+@pytest.mark.asyncio
 async def test_list_users_decrypts_name_and_email(initialized_db):
     encryption = EncryptionManager("test-key", salt_provider=DbSaltProvider())
     encrypted_name = await encryption.encrypt("User One")
@@ -2936,7 +2963,7 @@ class TestListUsersCache:
 
         await upsert_users([{"id": "u2", "email_address": "u2@test.com"}], "dev", encryption=encryption)
         users = await list_users(environment="dev", encryption=encryption)
-        assert sorted(u.id for u in users) == ["u1", "u2"]
+        assert [u.id for u in users] == ["u2"]
 
     @pytest.mark.asyncio
     async def test_migration_invalidates_cache(self, initialized_db):

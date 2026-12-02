@@ -467,9 +467,14 @@ class HttpNotificationAPI(NotificationAPI):
         resp = await self.client.get(f"{self.base_url}/user", auth=self._basic_auth)
         resp.raise_for_status()
         payload = resp.json()
+        # sync_users prunes cached users missing from this list, so anything but the complete list must raise.
         if isinstance(payload, list):
             return payload
-        return payload.get("data") or []
+        if not isinstance(payload, dict) or not isinstance(payload.get("data"), list):
+            raise ValueError("Unexpected /user response shape; refusing to treat it as the full user list")
+        if (payload.get("links") or {}).get("next"):
+            raise ValueError("/user response is paginated; pagination is not supported")
+        return payload["data"]
 
     @http_retry
     async def get_provider_details(self) -> list[dict[str, Any]]:
