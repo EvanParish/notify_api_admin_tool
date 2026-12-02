@@ -27,8 +27,16 @@ from app.ui.state import (
 from app.ui.sync_handlers import handle_entity_sync, handle_full_sync
 
 
+def matches_search(item: Any, query: str) -> bool:
+    """Case-insensitive substring match on ID, name, or VA Profile item ID. *query* must be lowercased."""
+    item_id = "" if item.va_profile_item_id is None else str(item.va_profile_item_id)
+    return query in (item.id or "").lower() or query in (item.name or "").lower() or query in item_id
+
+
 @ui.page("/communication-items", response_timeout=PAGE_RESPONSE_TIMEOUT)
 async def communication_items_page() -> None:
+    search_query = ""
+
     async def handle_view_env_change() -> None:  # pragma: no cover
         await refresh_if_needed(render_table)
 
@@ -156,11 +164,24 @@ async def communication_items_page() -> None:
             ):
                 render_table.refresh()
 
+        search_input = (
+            ui.input(label="Search by ID, Name, or VA Profile Item ID").props("clearable").classes("w-full md:w-1/2")
+        )
+
+        async def handle_search_event(e) -> None:  # pragma: no cover
+            nonlocal search_query
+            search_query = (getattr(e, "value", None) or "").strip().lower()
+            await refresh_if_needed(render_table)
+
+        search_input.on_value_change(handle_search_event)
+
         @ui.refreshable
         async def render_table() -> None:
             selected_item.clear()
             update_manage_fields(None)
             items = await list_communication_items(get_view_environment())
+            if search_query:  # pragma: no cover
+                items = [item for item in items if matches_search(item, search_query)]
             columns = [
                 {"name": "id", "label": "ID", "field": "id"},
                 {"name": "environment", "label": "Environment", "field": "environment"},

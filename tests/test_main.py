@@ -3549,6 +3549,20 @@ async def test_communication_items_page(initialized_db, mock_config):
         _st.state = original_state
 
 
+@pytest.mark.parametrize(
+    ("query", "expected"),
+    [("abc", True), ("widget", True), ("42", True), ("nope", False), ("4", True)],
+)
+def test_comm_items_matches_search(query, expected):
+    item = SimpleNamespace(id="ABC-123", name="Widget Alerts", va_profile_item_id=42)
+    assert page_comm_items.matches_search(item, query) is expected
+
+
+def test_comm_items_matches_search_handles_missing_fields():
+    item = SimpleNamespace(id=None, name=None, va_profile_item_id=None)
+    assert page_comm_items.matches_search(item, "x") is False
+
+
 @pytest.mark.asyncio
 async def test_inbound_numbers_page(initialized_db, mock_config):
     original = _st.config

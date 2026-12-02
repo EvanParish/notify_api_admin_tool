@@ -117,7 +117,7 @@ This is an admin dashboard for the [VA Notification API](https://github.com/depa
   - `users.py` — Users page with search/state filters (`/users`)
   - `sms_senders.py` — SMS Senders page (`/sms-senders`)
   - `provider_details.py` — Provider Details page (`/provider-details`)
-  - `comm_items.py` — Communication Items page (`/communication-items`)
+  - `comm_items.py` — Communication Items page with search filter (`/communication-items`)
   - `inbound_numbers.py` — Inbound Numbers page (`/inbound-numbers`)
   - `service_callbacks.py` — Service Callbacks page (`/service-callbacks`)
   - `api_keys.py` — API Keys page with create/revoke dialogs (`/api-keys`)
