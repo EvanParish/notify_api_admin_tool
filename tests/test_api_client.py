@@ -2117,6 +2117,41 @@ def _ok_post_response(body):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("comm_id", ["ci-1", None])
+async def test_http_api_update_template_communication_item_sends_only_that_key(comm_id):
+    api = HttpNotificationAPI("https://api.example.com")
+    with patch.object(api.client, "post", return_value=_ok_post_response({"data": {"id": "t1"}})) as mock_post:
+        result = await api.update_template_communication_item("svc-1", "t1", comm_id)
+    mock_post.assert_called_once_with(
+        "https://api.example.com/service/svc-1/template/t1",
+        json={"communication_item_id": comm_id},
+        auth=None,
+    )
+    assert result == {"data": {"id": "t1"}}
+
+
+@pytest.mark.asyncio
+async def test_http_api_update_template_communication_item_raises_http_error():
+    api = HttpNotificationAPI("https://api.example.com")
+    resp = MagicMock()
+    resp.raise_for_status.side_effect = httpx.HTTPStatusError("bad", request=MagicMock(), response=MagicMock())
+    with patch.object(api.client, "post", return_value=resp), pytest.raises(httpx.HTTPStatusError):
+        await api.update_template_communication_item("svc-1", "t1", "ci-1")
+
+
+@pytest.mark.asyncio
+async def test_mock_api_update_template_communication_item():
+    result = await MockNotificationAPI().update_template_communication_item("svc-1", "t1", None)
+    assert result["data"] == {"id": "t1", "service": "svc-1", "communication_item_id": None}
+
+
+@pytest.mark.asyncio
+async def test_base_api_update_template_communication_item_raises():
+    with pytest.raises(NotImplementedError):
+        await NotificationAPI().update_template_communication_item("svc-1", "t1", None)
+
+
+@pytest.mark.asyncio
 async def test_http_api_create_communication_item():
     api = HttpNotificationAPI("https://api.example.com")
     body = {"id": "new-id", "name": "Item", "va_profile_item_id": 7, "default_send_indicator": False}

@@ -58,6 +58,7 @@ from app.repository import (
     update_provider_detail,
     update_service,
     update_sms_sender,
+    update_template_communication_item,
     upsert_api_keys,
     upsert_service_callbacks,
     upsert_users,
@@ -1744,6 +1745,36 @@ async def test_update_communication_item_not_found(initialized_db):
         environment="dev",
     )
     assert result is False
+
+
+@pytest.mark.asyncio
+async def test_update_template_communication_item_sets_clears_and_bumps_version(initialized_db):
+    async with get_session() as session:
+        session.add(
+            Template(
+                id="t1", service_id="s", environment="dev", name="T", template_type="email", content="c", version=3
+            )
+        )
+        await session.commit()
+
+    assert await update_template_communication_item("t1", "dev", "ci-1", version=4) is True
+    async with get_session() as session:
+        row = await session.get(Template, "t1")
+        assert (row.communication_item_id, row.version) == ("ci-1", 4)
+
+    assert await update_template_communication_item("t1", "dev", None) is True
+    async with get_session() as session:
+        row = await session.get(Template, "t1")
+        assert (row.communication_item_id, row.version) == (None, 4)
+
+
+@pytest.mark.asyncio
+async def test_update_template_communication_item_missing_or_other_env(initialized_db):
+    async with get_session() as session:
+        session.add(Template(id="t1", service_id="s", environment="dev", name="T", template_type="email", content="c"))
+        await session.commit()
+    assert await update_template_communication_item("nope", "dev", "ci-1") is False
+    assert await update_template_communication_item("t1", "staging", "ci-1") is False
 
 
 @pytest.mark.asyncio

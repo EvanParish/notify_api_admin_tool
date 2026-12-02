@@ -606,6 +606,25 @@ async def update_communication_item(
         return True
 
 
+async def update_template_communication_item(
+    template_id: str,
+    environment: str,
+    communication_item_id: str | None,
+    version: int | None = None,
+) -> bool:
+    """Set (or clear, with None) a cached template's communication item. Returns False if the row is missing."""
+    async with get_session() as session:
+        query = select(Template).where(Template.id == template_id, Template.environment == environment)
+        template = (await session.execute(query)).scalars().first()
+        if not template:
+            return False
+        template.communication_item_id = communication_item_id
+        if version is not None:
+            template.version = version
+        await session.commit()
+        return True
+
+
 # ---------------------------------------------------------------------------
 # User list cache
 #

@@ -3370,6 +3370,22 @@ async def test_services_table_func_with_selection(initialized_db, mock_config):
         _st.state = original_state
 
 
+@pytest.mark.parametrize(
+    ("current", "selected", "expected"),
+    [
+        ("ci-1", None, (False, "ci-1")),  # nothing picked
+        ("ci-1", "ci-1", (False, "ci-1")),  # unchanged
+        ("CI-1", "ci-1", (False, "ci-1")),  # unchanged, case only
+        (None, page_templates.NO_COMM_ITEM, (False, None)),  # already none
+        (None, "ci-2", (True, "ci-2")),  # add
+        ("ci-1", "ci-2", (True, "ci-2")),  # change
+        ("ci-1", page_templates.NO_COMM_ITEM, (True, None)),  # remove
+    ],
+)
+def test_templates_resolve_comm_item_change(current, selected, expected):
+    assert page_templates.resolve_comm_item_change(current, selected) == expected
+
+
 @pytest.mark.asyncio
 async def test_templates_page(initialized_db, mock_config):
     original = _st.config

@@ -181,6 +181,11 @@ class NotificationAPI:
     ) -> dict[str, Any]:
         raise NotImplementedError
 
+    async def update_template_communication_item(
+        self, service_id: str, template_id: str, communication_item_id: str | None
+    ) -> dict[str, Any]:
+        raise NotImplementedError
+
     async def update_communication_item(
         self,
         item_id: str,
@@ -533,6 +538,20 @@ class HttpNotificationAPI(NotificationAPI):
                 "va_profile_item_id": va_profile_item_id,
                 "default_send_indicator": default_send_indicator,
             },
+            auth=self._basic_auth,
+        )
+        resp.raise_for_status()
+        return resp.json()
+
+    @http_retry  # Idempotent: a retry after a lost 200 is a server-side no-op and writes no extra version.
+    async def update_template_communication_item(
+        self, service_id: str, template_id: str, communication_item_id: str | None
+    ) -> dict[str, Any]:
+        # Body must hold only this key: the API drops other changes when reply_to is present,
+        # and rejects created_by.
+        resp = await self.client.post(
+            f"{self.base_url}/service/{service_id}/template/{template_id}",
+            json={"communication_item_id": communication_item_id},
             auth=self._basic_auth,
         )
         resp.raise_for_status()
@@ -1053,6 +1072,12 @@ class MockNotificationAPI(NotificationAPI):
             "va_profile_item_id": va_profile_item_id,
             "default_send_indicator": default_send_indicator,
         }
+
+    async def update_template_communication_item(
+        self, service_id: str, template_id: str, communication_item_id: str | None
+    ) -> dict[str, Any]:
+        await asyncio.sleep(self._sleep)
+        return {"data": {"id": template_id, "service": service_id, "communication_item_id": communication_item_id}}
 
     async def update_communication_item(
         self,

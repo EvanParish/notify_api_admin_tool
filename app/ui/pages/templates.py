@@ -2,9 +2,15 @@ from __future__ import annotations
 
 from typing import Any
 
+import httpx
 from nicegui import ui
 
-from app.repository import list_communication_items, list_services, list_templates
+from app.repository import (
+    list_communication_items,
+    list_services,
+    list_templates,
+    update_template_communication_item,
+)
 from app.ui.helpers import (
     add_comm_item_context_menu,
     add_copyable_slots,
@@ -20,9 +26,29 @@ from app.ui.helpers import (
     resolve_service_name,
     truncate_text,
 )
+from app.ui.http_errors import format_http_error
 from app.ui.shell import build_shell, ensure_theme_preference
-from app.ui.state import PAGE_RESPONSE_TIMEOUT, get_view_environment, refresh_status_badge
+from app.ui.state import (
+    PAGE_RESPONSE_TIMEOUT,
+    build_api_client,
+    ensure_admin_auth,
+    get_view_environment,
+    handle_unauthorized,
+    is_env_protected,
+    refresh_status_badge,
+)
 from app.ui.sync_handlers import handle_entity_sync, handle_full_sync
+
+NO_COMM_ITEM = "__none__"  # select value for "no communication item"; a None select value means "nothing picked"
+
+
+def resolve_comm_item_change(current: str | None, selected: str | None) -> tuple[bool, str | None]:
+    """Map the dialog selection to (changed, new communication_item_id). Unpicked or unchanged means no request."""
+    if selected is None:
+        return False, current
+    new_value = None if selected == NO_COMM_ITEM else selected
+    # Case-insensitive so a cached UUID differing only in case doesn't send a pointless request.
+    return (new_value or "").lower() != (current or "").lower(), new_value
 
 
 @ui.page("/templates", response_timeout=PAGE_RESPONSE_TIMEOUT)
@@ -83,6 +109,86 @@ async def templates_page() -> None:
             await page_sync_templates()
             render_table.refresh()
 
+        selected_template: dict[str, Any] = {}
+        comm_target: dict[str, Any] = {}
+
+        with ui.dialog() as comm_dialog, ui.card().classes("p-6 w-full max-w-lg"):
+            ui.label("Manage Communication Item").classes("text-md font-semibold")
+            comm_template_label = ui.label("")
+            comm_env_banner = ui.label("").classes("w-full p-2 rounded text-sm")
+            comm_current_label = ui.label("")
+            comm_select = ui.select({}, label="Communication Item", with_input=True).classes("w-full")
+            comm_prod_confirm = ui.checkbox("I confirm changing this template in PRODUCTION")
+            with ui.row().classes("gap-2"):
+                comm_save_button = ui.button("Save", color="primary")
+                ui.button("Cancel", on_click=comm_dialog.close, color="gray")
+
+        async def handle_open_comm_dialog() -> None:  # pragma: no cover
+            tmpl = dict(selected_template)
+            env = tmpl.get("environment_value")
+            if not tmpl.get("id") or not env:
+                ui.notify("Select a template from the table first", color="red")
+                return
+            items = sorted(await list_communication_items(env), key=lambda ci: ci.va_profile_item_id or 0)
+            options = {NO_COMM_ITEM: "None (remove)"}
+            options.update({ci.id: f"{ci.va_profile_item_id} - {ci.name}" for ci in items})
+            current = tmpl.get("_comm_item_id")
+            comm_select.set_options(options)
+            comm_select.value = None
+            comm_template_label.text = f"Template: {tmpl.get('_full_name')} ({tmpl['id']})"
+            if current:
+                comm_current_label.text = f"Current: {options.get(current, f'{current} (not in local cache)')}"
+            else:
+                comm_current_label.text = "Current: None"
+            protected = await is_env_protected(env)
+            comm_prod_confirm.value = False
+            comm_prod_confirm.set_visibility(protected)
+            if protected:
+                comm_env_banner.text = f"PRODUCTION ENVIRONMENT -- {env}"
+                comm_env_banner.classes(replace="w-full p-2 rounded text-sm bg-red-600 text-white font-bold")
+            else:
+                comm_env_banner.text = f"Environment: {env}"
+                comm_env_banner.classes(replace="w-full p-2 rounded text-sm bg-gray-200 text-gray-800")
+            # Pin the target at open so a table refresh or new selection can't redirect the save.
+            comm_target.clear()
+            comm_target.update(tmpl)
+            comm_dialog.open()
+
+        async def handle_save_comm_item() -> None:  # pragma: no cover
+            tmpl = dict(comm_target)
+            env = tmpl["environment_value"]
+            changed, new_value = resolve_comm_item_change(tmpl.get("_comm_item_id"), comm_select.value)
+            if not changed:
+                ui.notify("Pick a different communication item, or Cancel", color="warning")
+                return
+            # Re-resolved at submit so a stale banner can't skip the confirmation.
+            if await is_env_protected(env) and not comm_prod_confirm.value:
+                ui.notify("Confirm the production checkbox to change this template", color="red")
+                return
+            if not await ensure_admin_auth(env, sync_label):
+                return
+            api = await build_api_client(env)
+            try:
+                resp = await api.update_template_communication_item(tmpl["service_id"], tmpl["id"], new_value)
+            except httpx.HTTPStatusError as exc:
+                if exc.response is not None and exc.response.status_code == 401:
+                    handle_unauthorized(sync_label, env)
+                    return
+                ui.notify(f"Failed to update template: {format_http_error(exc)}", color="red")
+                return
+            except Exception as exc:  # noqa: BLE001 - surface any failure in the UI
+                ui.notify(f"Error updating template: {exc}", color="red")
+                return
+            version = ((resp or {}).get("data") or {}).get("version")
+            if await update_template_communication_item(tmpl["id"], env, new_value, version=version):
+                ui.notify("Template communication item updated", color="green")
+            else:
+                ui.notify("Template updated, but cache is missing. Run sync to refresh.", color="warning")
+            comm_dialog.close()
+            await refresh_if_needed(render_table)
+
+        comm_save_button.on_click(handle_save_comm_item)
+
         @ui.refreshable
         async def render_table() -> None:  # pragma: no cover
             service_name_map = build_service_name_map(await list_services(get_view_environment()))
@@ -142,6 +248,7 @@ async def templates_page() -> None:
                         "_row_key": make_row_key(row.id, row.environment),
                         "id": row.id,
                         "environment": format_environment(row.environment),
+                        "environment_value": row.environment,
                         "service_id": row.service_id,
                         "service_name": resolve_service_name(row.service_id, service_name_map),
                         "_full_service_name": service_name_map.get(row.service_id, row.service_id),
@@ -162,6 +269,7 @@ async def templates_page() -> None:
                 )
             with ui.row().classes("w-full items-center"):
                 ui.button("Sync Templates", on_click=handle_sync_templates)
+                ui.button("Manage Communication Item", on_click=handle_open_comm_dialog, color="primary")
                 ui.space()
                 add_export_button(
                     table_rows,
@@ -171,9 +279,22 @@ async def templates_page() -> None:
                     table_ref=lambda: table,
                     sensitive_notice="Includes reply-to email addresses.",
                 )
+            selected_template.clear()
+
+            def handle_row_select(e) -> None:  # pragma: no cover
+                clicked = e.selection[0] if e.selection else None
+                if clicked and clicked.get("_row_key") == selected_template.get("_row_key"):
+                    clicked = None
+                    table.selected = []
+                selected_template.clear()
+                if clicked:
+                    selected_template.update(clicked)
+
             table = ui.table(
                 columns=make_sortable(columns),
                 rows=table_rows,
+                selection="single",
+                on_select=handle_row_select,
                 pagination={"rowsPerPage": 10},
             )
             table.props("row-key=_row_key").classes("w-full")
