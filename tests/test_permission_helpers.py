@@ -1056,3 +1056,20 @@ class TestBuildConfirmButtonColor:
         diff = ph.diff_permissions([], ["email"])
         assert ph.build_confirm_button_color(ph.classify_change(diff, False)) == "primary"
         assert ph.build_confirm_button_color(ph.classify_change(diff, True)) == "negative"
+
+
+@pytest.mark.parametrize(
+    ("raw", "required", "expected"),
+    [
+        ('["email", "sms"]', ["email"], True),
+        ('["email", "sms"]', ["email", "sms"], True),
+        ('["email"]', ["email", "sms"], False),
+        ('["email", {"x": 1}]', ["sms"], False),
+        (None, ["email"], False),
+        ("", [], True),
+        ("not json", ["email"], False),
+        ('{"email": true}', ["email"], False),
+    ],
+)
+def test_has_all_permissions(raw, required, expected):
+    assert ph.has_all_permissions(raw, required) is expected

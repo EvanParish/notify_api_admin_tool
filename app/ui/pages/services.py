@@ -28,6 +28,7 @@ from app.ui.helpers import (
 )
 from app.ui.http_errors import format_http_error
 from app.ui.permission_helpers import (
+    KNOWN_PERMISSION_LABELS,
     ConfirmationTier,
     ServiceReadError,
     build_audit_payload,
@@ -40,6 +41,7 @@ from app.ui.permission_helpers import (
     diff_permissions,
     format_permission_option_label,
     format_permissions_display,
+    has_all_permissions,
     is_challenge_satisfied,
     is_safe_service_id,
     permissions_equal,
@@ -70,6 +72,12 @@ async def handle_service_search(value: str | None) -> None:
 
 async def handle_service_search_event(e) -> None:
     await handle_service_search(getattr(e, "value", None))
+
+
+async def handle_permission_filter_event(e, permission_filter: list[str]) -> None:
+    # Mutated in place: services_table.refresh() reuses the list it was first called with.
+    permission_filter[:] = getattr(e, "value", None) or []
+    await refresh_if_needed(services_table)
 
 
 @ui.page("/services", response_timeout=PAGE_RESPONSE_TIMEOUT)
@@ -713,11 +721,21 @@ async def services_page() -> None:
         ui.label("Services").classes("text-lg font-semibold")
         service_search = ui.input(label="Search by Service ID or Name").props("clearable").classes("w-full md:w-1/2")
         service_search.on_value_change(handle_service_search_event)
+        # shortcut: offers only KNOWN_PERMISSION_LABELS; add live values if unrecognized permissions need filtering.
+        permission_filter = (
+            ui.select(KNOWN_PERMISSION_LABELS, label="Has all permissions", multiple=True)
+            .props("clearable use-chips")
+            .classes("w-full md:w-1/2")
+        )
+        # Per page load, so a reload (which empties the select) also clears the filtering.
+        selected_permission_filter: list[str] = []
+        permission_filter.on_value_change(lambda e: handle_permission_filter_event(e, selected_permission_filter))
         await services_table(
             page_sync_services,
             selected_service,
             handle_open_edit_dialog,
             handle_open_permissions_dialog,
+            selected_permission_filter,
         )
 
 
@@ -727,6 +745,7 @@ async def services_table(
     selected_service=None,
     on_edit_click=None,
     on_permissions_click=None,
+    permission_filter: list[str] | None = None,
 ) -> None:
     if selected_service is not None:
         selected_service.clear()
@@ -742,6 +761,8 @@ async def services_table(
             if _st.service_search_query in (row.id or "").lower()
             or _st.service_search_query in (row.name or "").lower()
         ]
+    if permission_filter:
+        rows = [row for row in rows if has_all_permissions(row.permissions, permission_filter)]
     columns = [
         {"name": "id", "label": "ID", "field": "id"},
         {"name": "environment", "label": "Environment", "field": "environment"},

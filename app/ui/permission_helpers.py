@@ -626,3 +626,12 @@ def format_permissions_display(raw: str | None) -> str:
     if not isinstance(values, list):
         return raw
     return ", ".join(str(value) for value in values)
+
+
+def has_all_permissions(raw: str | None, required: Collection[str]) -> bool:
+    """True when the JSON-encoded ``services.permissions`` column holds every value in *required*."""
+    try:
+        values = json.loads(raw) if raw else []
+    except ValueError:
+        return False
+    return isinstance(values, list) and all(value in values for value in required)

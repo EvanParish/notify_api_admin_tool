@@ -6421,3 +6421,48 @@ class TestTemplateCopyDialog:
         open_dialog = next(kw["on_click"] for args, kw, _ in rec.created if args and args[0] == "Copy Templates")
         await open_dialog()
         assert "only available in dev and staging" in self._last_notify()
+
+
+@pytest.mark.asyncio
+async def test_handle_permission_filter_event():
+    selected = []
+    with patch.object(page_services, "refresh_if_needed", new_callable=AsyncMock) as mock_refresh:
+        await page_services.handle_permission_filter_event(Mock(value=["email", "sms"]), selected)
+        assert selected == ["email", "sms"]
+        await page_services.handle_permission_filter_event(Mock(value=None), selected)
+        assert selected == []
+    assert mock_refresh.await_count == 2
+
+
+@pytest.mark.asyncio
+async def test_services_table_filters_by_permissions(initialized_db, mock_config):
+    original, original_state = _st.config, _st.state
+    _st.config = mock_config
+    _st.state = SharedTestState(environment="development")
+    rows = [
+        Mock(id="a", environment="development", permissions='["email", "sms"]'),
+        Mock(id="b", environment="development", permissions='["email"]'),
+    ]
+    mock_obj = MagicMock()
+    mock_obj.__enter__ = Mock(return_value=mock_obj)
+    mock_obj.__exit__ = Mock(return_value=False)
+    mock_obj.classes = MagicMock(return_value=mock_obj)
+    mock_obj.props = MagicMock(return_value=mock_obj)
+    try:
+        with (
+            patch("app.ui.pages.services.list_services", new_callable=AsyncMock, return_value=rows),
+            patch("app.ui.pages.services.count_active_api_keys_by_service", new_callable=AsyncMock, return_value={}),
+            patch("app.ui.pages.services.count_templates_by_service", new_callable=AsyncMock, return_value={}),
+            patch("app.ui.pages.services.count_sms_senders_by_service", new_callable=AsyncMock, return_value={}),
+            patch("app.ui.pages.services.ui.table", return_value=mock_obj) as mock_table,
+            patch("app.ui.pages.services.ui.row", return_value=mock_obj),
+            patch("app.ui.pages.services.ui.button", return_value=mock_obj),
+            patch("app.ui.pages.services.ui.space"),
+            patch("app.ui.pages.services.add_copyable_slots"),
+            patch("app.ui.pages.services.add_service_context_menu"),
+            patch("app.ui.pages.services.add_export_button"),
+        ):
+            await page_services.services_table.func(lambda: None, permission_filter=["sms"])
+        assert [r["id"] for r in mock_table.call_args.kwargs["rows"]] == ["a"]
+    finally:
+        _st.config, _st.state = original, original_state

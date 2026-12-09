@@ -112,7 +112,7 @@ This is an admin dashboard for the [VA Notification API](https://github.com/depa
 - **`main.py`** — Application entry point: CSS/JS head HTML, imports `app.ui.pages` to register routes, and calls `ui.run()`.
 - **`app/ui/pages/`** — All page modules. Each file contains one `@ui.page` route:
   - `dashboard.py` — Dashboard with metrics (`/`)
-  - `services.py` — Services page with search filter (`/services`)
+  - `services.py` — Services page with search and "has all permissions" filters (`/services`)
   - `templates.py` — Templates page with search/type/service filters and a dialog to add, change, or remove a template's communication item (`/templates`). `update_template_communication_item` posts a body holding ONLY `communication_item_id`: notification-api drops other changes when `reply_to` is present and rejects `created_by`. Every real change creates a new template version. Also hosts the Copy Templates dialog (logic in `template_copy_helpers.py`): pick → Preview (live reads, no writes) → type the exact target service name → Copy. Execute is refused if the selection changed since the preview
   - `users.py` — Users page with search/state filters (`/users`)
   - `sms_senders.py` — SMS Senders page (`/sms-senders`)
