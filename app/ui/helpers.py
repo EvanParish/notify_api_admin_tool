@@ -372,6 +372,17 @@ def get_copyable_fields(rows: list[dict[str, Any]]) -> list[str]:
     return [field for field in COPYABLE_FIELDS if field in rows[0]]
 
 
+# "_" prefix keeps it out of CSV exports (rows_to_csv skips "_" fields). Not sortable: it is the position.
+ROW_NUMBER_COLUMN = {"name": "_row_number", "label": "#", "field": "_row_number", "align": "left"}
+
+
+def add_row_numbers(table) -> None:
+    """Prepend a "#" column showing each row's position in the current sorted, filtered view."""
+    table.columns = [ROW_NUMBER_COLUMN, *table.columns]
+    # Quasar's rowIndex counts across pages and follows the active sort.
+    table.add_slot("body-cell-_row_number", '<q-td :props="props">{{ props.rowIndex + 1 }}</q-td>')
+
+
 def add_copyable_slots(table, rows: list[dict[str, Any]]) -> None:
     copyable_fields = get_copyable_fields(rows)
     for field in copyable_fields:

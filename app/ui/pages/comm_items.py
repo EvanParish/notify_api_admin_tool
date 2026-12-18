@@ -10,6 +10,7 @@ from app.ui import state as _st
 from app.ui.helpers import (
     add_copyable_slots,
     add_export_button,
+    add_row_numbers,
     format_environment,
     make_row_key,
     make_sortable,
@@ -346,6 +347,7 @@ async def communication_items_page() -> None:
                 pagination={"rowsPerPage": 10},
             )
             table.props("row-key=_row_key").classes("w-full")
+            add_row_numbers(table)
             add_copyable_slots(table, table_rows)
 
         await render_table()

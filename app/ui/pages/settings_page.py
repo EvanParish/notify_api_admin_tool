@@ -20,6 +20,7 @@ from app.ui import state as _st
 from app.ui.helpers import (
     add_copyable_slots,
     add_export_button,
+    add_row_numbers,
     build_api_key_map,
     format_service_label,
     local_key_status,
@@ -288,4 +289,5 @@ async def render_local_keys() -> None:
         pagination={"rowsPerPage": 5},
     )
     table.props("row-key=_row_key").classes("w-full")
+    add_row_numbers(table)
     add_copyable_slots(table, rows)

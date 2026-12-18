@@ -6466,3 +6466,15 @@ async def test_services_table_filters_by_permissions(initialized_db, mock_config
         assert [r["id"] for r in mock_table.call_args.kwargs["rows"]] == ["a"]
     finally:
         _st.config, _st.state = original, original_state
+
+
+def test_add_row_numbers_prepends_unsortable_column_excluded_from_csv():
+    table = MagicMock()
+    table.columns = [{"name": "id", "label": "ID", "field": "id", "sortable": True}]
+    helpers.add_row_numbers(table)
+    assert table.columns[0] == helpers.ROW_NUMBER_COLUMN
+    assert "sortable" not in table.columns[0]
+    table.add_slot.assert_called_once_with(
+        "body-cell-_row_number", '<q-td :props="props">{{ props.rowIndex + 1 }}</q-td>'
+    )
+    assert helpers.rows_to_csv([{"id": "a"}], table.columns).splitlines()[0] == "ID"

@@ -21,6 +21,7 @@ from app.ui.callback_helpers import format_http_error
 from app.ui.helpers import (
     add_copyable_slots,
     add_export_button,
+    add_row_numbers,
     add_service_context_menu,
     build_service_name_map,
     build_user_email_map,
@@ -587,6 +588,7 @@ async def api_keys_page() -> None:
                 pagination={"rowsPerPage": 10},
             )
             table.props("row-key=_row_key").classes("w-full")
+            add_row_numbers(table)
             add_copyable_slots(table, table_rows)
             add_service_context_menu(table, column_name="service_id")
 

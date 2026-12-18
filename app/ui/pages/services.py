@@ -19,6 +19,7 @@ from app.ui.artifacts import rewrite_json_artifact
 from app.ui.helpers import (
     add_copyable_slots,
     add_export_button,
+    add_row_numbers,
     add_service_context_menu,
     format_environment,
     make_row_key,
@@ -850,5 +851,6 @@ async def services_table(
             pagination={"rowsPerPage": 10},
         )
     table.props("row-key=_row_key").classes("w-full")
+    add_row_numbers(table)
     add_copyable_slots(table, table_rows)
     add_service_context_menu(table, column_name="name", id_field="id")
