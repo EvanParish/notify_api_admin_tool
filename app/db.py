@@ -51,6 +51,9 @@ async def create_all() -> None:
 
 _MIGRATIONS: list[tuple[str, str, str]] = [
     ("templates", "communication_item_id", "VARCHAR"),
+    ("templates", "provider_id", "VARCHAR"),
+    ("services", "email_provider_id", "VARCHAR"),
+    ("services", "sms_provider_id", "VARCHAR"),
     ("api_keys", "last_used_at", "VARCHAR"),
     # Added long after local_api_keys shipped but never listed here, so installs
     # predating it still lack the column.  The documented remedy was to delete the

@@ -2202,6 +2202,8 @@ EXPORT_COLUMN_REVIEW = {
             "crown",
             "go_live_at",
             "created_by",
+            "email_provider_id",
+            "sms_provider_id",
         },
         "deny": set(),
     },
@@ -2259,6 +2261,7 @@ EXPORT_COLUMN_REVIEW = {
             "created_by",
             "reply_to_email",
             "communication_item_id",
+            "provider_id",
         },
         "deny": set(),
     },
@@ -3376,14 +3379,86 @@ async def test_services_table_func_with_selection(initialized_db, mock_config):
         ("ci-1", None, (False, "ci-1")),  # nothing picked
         ("ci-1", "ci-1", (False, "ci-1")),  # unchanged
         ("CI-1", "ci-1", (False, "ci-1")),  # unchanged, case only
-        (None, page_templates.NO_COMM_ITEM, (False, None)),  # already none
+        (None, page_templates.NO_SELECTION, (False, None)),  # already none
         (None, "ci-2", (True, "ci-2")),  # add
         ("ci-1", "ci-2", (True, "ci-2")),  # change
-        ("ci-1", page_templates.NO_COMM_ITEM, (True, None)),  # remove
+        ("ci-1", page_templates.NO_SELECTION, (True, None)),  # remove
     ],
 )
-def test_templates_resolve_comm_item_change(current, selected, expected):
-    assert page_templates.resolve_comm_item_change(current, selected) == expected
+def test_templates_resolve_selection_change(current, selected, expected):
+    assert page_templates.resolve_selection_change(current, selected) == expected
+
+
+def _prov(pid, name, ntype="sms", active=True, priority=10, identifier="ident"):
+    from app.models import ProviderDetail
+
+    return ProviderDetail(
+        id=pid,
+        environment="dev",
+        display_name=name,
+        notification_type=ntype,
+        active=active,
+        priority=priority,
+        identifier=identifier,
+    )
+
+
+def test_templates_provider_label():
+    providers = {"p1": _prov("p1", "Twilio"), "p2": _prov("p2", None), "p3": _prov("p3", "Old", active=False)}
+    label = page_templates.provider_label
+    assert label("p1", "p3", providers) == "Twilio"  # template wins over service
+    assert label("p2", None, providers) == "p2"  # no display name
+    assert label("gone", None, providers) == "gone"  # not cached
+    assert label("p3", None, providers) == "Old (inactive)"
+    assert label(None, "p1", providers) == "Service: Twilio"
+    assert label(None, "p3", providers) == "Service: Old (inactive)"
+    assert label(None, None, providers) == page_templates.NO_PROVIDER_LABEL
+
+
+def test_templates_service_provider_id():
+    from app.models import Service
+
+    svc = Service(id="s", environment="dev", name="S", email_provider_id="pe", sms_provider_id="ps")
+    assert page_templates.service_provider_id(svc, "email") == "pe"
+    assert page_templates.service_provider_id(svc, "sms") == "ps"
+    assert page_templates.service_provider_id(svc, "letter") is None
+    assert page_templates.service_provider_id(None, "sms") is None
+    assert page_templates.service_provider_id({"sms_provider_id": "ps"}, "sms") == "ps"  # live API dict
+    assert page_templates.service_provider_id({}, "email") is None
+
+
+def test_templates_provider_options_filters_type_and_inactive_and_sorts_by_priority():
+    providers = [
+        _prov("p1", "Low", priority=20, identifier="low"),
+        _prov("p2", "High", priority=5, identifier="high"),
+        _prov("p3", "Off", active=False),
+        _prov("p4", "SES", ntype="email"),
+        _prov("p5", None, priority=None, identifier="anon"),
+    ]
+    options = page_templates.provider_options(providers, "sms", "p1")
+    assert list(options) == [page_templates.NO_SELECTION, "p2", "p1", "p5"]
+    assert options[page_templates.NO_SELECTION] == "Remove (use service provider: Low)"
+    assert options["p2"] == "High (high)"
+    assert options["p5"] == "anon (anon)"
+
+
+def test_templates_provider_options_hides_remove_without_service_provider():
+    assert page_templates.NO_SELECTION not in page_templates.provider_options([_prov("p1", "A")], "sms", None)
+
+
+@pytest.mark.parametrize(
+    ("resp", "provider_id", "expected"),
+    [
+        ({"data": {"provider_id": "P1"}}, "p1", True),
+        ({"data": {"provider_id": None}}, None, True),
+        ({"data": {"provider_id": "p2"}}, "p1", False),  # API kept the old value
+        ({"data": {"id": "t1"}}, "p1", False),  # key missing: can't confirm
+        ({"data": None}, "p1", False),
+        (None, "p1", False),
+    ],
+)
+def test_templates_provider_update_confirmed(resp, provider_id, expected):
+    assert page_templates.provider_update_confirmed(resp, provider_id) is expected
 
 
 @pytest.mark.asyncio

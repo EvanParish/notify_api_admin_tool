@@ -195,6 +195,11 @@ class NotificationAPI:
     ) -> dict[str, Any]:
         raise NotImplementedError
 
+    async def update_template_provider(
+        self, service_id: str, template_id: str, provider_id: str | None
+    ) -> dict[str, Any]:
+        raise NotImplementedError
+
     async def update_communication_item(
         self,
         item_id: str,
@@ -594,6 +599,19 @@ class HttpNotificationAPI(NotificationAPI):
         resp = await self.client.post(
             f"{self.base_url}/service/{service_id}/template/{template_id}",
             json={"communication_item_id": communication_item_id},
+            auth=self._basic_auth,
+        )
+        resp.raise_for_status()
+        return resp.json()
+
+    @http_retry  # Idempotent, same as update_template_communication_item.
+    async def update_template_provider(
+        self, service_id: str, template_id: str, provider_id: str | None
+    ) -> dict[str, Any]:
+        # Body holds only this key, for the same reasons as update_template_communication_item.
+        resp = await self.client.post(
+            f"{self.base_url}/service/{service_id}/template/{template_id}",
+            json={"provider_id": provider_id},
             auth=self._basic_auth,
         )
         resp.raise_for_status()
@@ -1135,6 +1153,12 @@ class MockNotificationAPI(NotificationAPI):
     ) -> dict[str, Any]:
         await asyncio.sleep(self._sleep)
         return {"data": {"id": template_id, "service": service_id, "communication_item_id": communication_item_id}}
+
+    async def update_template_provider(
+        self, service_id: str, template_id: str, provider_id: str | None
+    ) -> dict[str, Any]:
+        await asyncio.sleep(self._sleep)
+        return {"data": {"id": template_id, "service": service_id, "provider_id": provider_id}}
 
     async def update_communication_item(
         self,

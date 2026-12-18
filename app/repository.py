@@ -606,6 +606,19 @@ async def update_communication_item(
         return True
 
 
+async def _update_template_field(template_id: str, environment: str, field: str, value, version: int | None) -> bool:
+    async with get_session() as session:
+        query = select(Template).where(Template.id == template_id, Template.environment == environment)
+        template = (await session.execute(query)).scalars().first()
+        if not template:
+            return False
+        setattr(template, field, value)
+        if version is not None:
+            template.version = version
+        await session.commit()
+        return True
+
+
 async def update_template_communication_item(
     template_id: str,
     environment: str,
@@ -613,16 +626,19 @@ async def update_template_communication_item(
     version: int | None = None,
 ) -> bool:
     """Set (or clear, with None) a cached template's communication item. Returns False if the row is missing."""
-    async with get_session() as session:
-        query = select(Template).where(Template.id == template_id, Template.environment == environment)
-        template = (await session.execute(query)).scalars().first()
-        if not template:
-            return False
-        template.communication_item_id = communication_item_id
-        if version is not None:
-            template.version = version
-        await session.commit()
-        return True
+    return await _update_template_field(
+        template_id, environment, "communication_item_id", communication_item_id, version
+    )
+
+
+async def update_template_provider(
+    template_id: str,
+    environment: str,
+    provider_id: str | None,
+    version: int | None = None,
+) -> bool:
+    """Set (or clear, with None) a cached template's provider. Returns False if the row is missing."""
+    return await _update_template_field(template_id, environment, "provider_id", provider_id, version)
 
 
 # ---------------------------------------------------------------------------
@@ -917,6 +933,8 @@ async def upsert_services(raw: list[dict], environment: str) -> None:
                 crown=svc.get("crown"),
                 go_live_at=svc.get("go_live_at"),
                 created_by=svc.get("created_by"),
+                email_provider_id=svc.get("email_provider_id"),
+                sms_provider_id=svc.get("sms_provider_id"),
             )
             await session.merge(record)
         await session.commit()
@@ -942,6 +960,7 @@ async def upsert_templates(raw: list[dict], environment: str, fallback_service_i
                 created_by=tmpl.get("created_by"),
                 reply_to_email=tmpl.get("reply_to_email"),
                 communication_item_id=tmpl.get("communication_item_id"),
+                provider_id=tmpl.get("provider_id"),
             )
             await session.merge(record)
         await session.commit()

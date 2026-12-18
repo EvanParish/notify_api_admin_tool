@@ -7,9 +7,12 @@ from nicegui import ui
 
 from app.repository import (
     list_communication_items,
+    list_provider_details,
     list_services,
     list_templates,
     update_template_communication_item,
+    update_template_provider,
+    upsert_services,
     upsert_templates,
 )
 from app.ui import state as _st
@@ -51,16 +54,72 @@ from app.ui.template_copy_helpers import (
     is_copy_environment,
 )
 
-NO_COMM_ITEM = "__none__"  # select value for "no communication item"; a None select value means "nothing picked"
+NO_SELECTION = "__none__"  # select value for "remove the value"; a None select value means "nothing picked"
+NO_PROVIDER_LABEL = (
+    "None (sends fail)"  # no template or service provider: notification-api raises InvalidProviderException
+)
 
 
-def resolve_comm_item_change(current: str | None, selected: str | None) -> tuple[bool, str | None]:
-    """Map the dialog selection to (changed, new communication_item_id). Unpicked or unchanged means no request."""
+def resolve_selection_change(current: str | None, selected: str | None) -> tuple[bool, str | None]:
+    """Map a dialog selection to (changed, new id). Unpicked or unchanged means no request."""
     if selected is None:
         return False, current
-    new_value = None if selected == NO_COMM_ITEM else selected
+    new_value = None if selected == NO_SELECTION else selected
     # Case-insensitive so a cached UUID differing only in case doesn't send a pointless request.
     return (new_value or "").lower() != (current or "").lower(), new_value
+
+
+def service_provider_id(service: Any, template_type: str | None) -> str | None:
+    """The service-level fallback provider notification-api uses for *template_type* when the template has none."""
+    if service is None or template_type not in ("email", "sms"):
+        return None
+    key = f"{template_type}_provider_id"
+    return service.get(key) if isinstance(service, dict) else getattr(service, key, None)
+
+
+def _provider_name(provider_id: str, providers: dict[str, Any]) -> str:
+    provider = providers.get(provider_id)
+    name = (provider.display_name if provider else None) or provider_id
+    # notification-api fails the send when the resolved provider is inactive.
+    return f"{name} (inactive)" if provider is not None and not provider.active else name
+
+
+def provider_label(template_provider_id: str | None, service_provider_id: str | None, providers: dict[str, Any]) -> str:
+    """What sends this template, in notification-api's order: template provider, then service provider, else none."""
+    if template_provider_id:
+        return _provider_name(template_provider_id, providers)
+    if service_provider_id:
+        return f"Service: {_provider_name(service_provider_id, providers)}"
+    return NO_PROVIDER_LABEL
+
+
+def provider_options(
+    providers: list[Any], template_type: str | None, service_provider_id: str | None
+) -> dict[str, str]:
+    """Dialog options: active providers matching the template type (what notification-api accepts).
+
+    The remove option is offered only when the service has a fallback provider; without one,
+    notification-api fails every send for the template.
+    """
+    options: dict[str, str] = {}
+    if service_provider_id:
+        options[NO_SELECTION] = (
+            f"Remove (use service provider: {_provider_name(service_provider_id, {p.id: p for p in providers})})"
+        )
+    for p in sorted(
+        providers, key=lambda p: (p.priority if p.priority is not None else 1_000_000, p.display_name or "")
+    ):
+        if p.active and p.notification_type == template_type:
+            options[p.id] = f"{p.display_name or p.identifier or p.id} ({p.identifier})"
+    return options
+
+
+def provider_update_confirmed(resp: Any, provider_id: str | None) -> bool:
+    """True when the API response shows *provider_id* was stored. Guards against a 200 that ignored the change."""
+    data = resp.get("data") if isinstance(resp, dict) else None
+    if not isinstance(data, dict) or "provider_id" not in data:
+        return False
+    return (data["provider_id"] or "").lower() == (provider_id or "").lower()
 
 
 @ui.page("/templates", response_timeout=PAGE_RESPONSE_TIMEOUT)
@@ -142,7 +201,7 @@ async def templates_page() -> None:
                 ui.notify("Select a template from the table first", color="red")
                 return
             items = sorted(await list_communication_items(env), key=lambda ci: ci.va_profile_item_id or 0)
-            options = {NO_COMM_ITEM: "None (remove)"}
+            options = {NO_SELECTION: "None (remove)"}
             options.update({ci.id: f"{ci.va_profile_item_id} - {ci.name}" for ci in items})
             current = tmpl.get("_comm_item_id")
             comm_select.set_options(options)
@@ -169,7 +228,7 @@ async def templates_page() -> None:
         async def handle_save_comm_item() -> None:  # pragma: no cover
             tmpl = dict(comm_target)
             env = tmpl["environment_value"]
-            changed, new_value = resolve_comm_item_change(tmpl.get("_comm_item_id"), comm_select.value)
+            changed, new_value = resolve_selection_change(tmpl.get("_comm_item_id"), comm_select.value)
             if not changed:
                 ui.notify("Pick a different communication item, or Cancel", color="warning")
                 return
@@ -200,6 +259,109 @@ async def templates_page() -> None:
             await refresh_if_needed(render_table)
 
         comm_save_button.on_click(handle_save_comm_item)
+
+        provider_target: dict[str, Any] = {}
+
+        with ui.dialog() as provider_dialog, ui.card().classes("p-6 w-full max-w-lg"):
+            ui.label("Manage Provider").classes("text-md font-semibold")
+            provider_template_label = ui.label("")
+            provider_env_banner = ui.label("").classes("w-full p-2 rounded text-sm")
+            provider_current_label = ui.label("")
+            provider_select = ui.select({}, label="Provider", with_input=True).classes("w-full")
+            ui.label(
+                "Only active providers for this template's type are listed. A template with no provider uses its "
+                "service's provider. Run sync to refresh."
+            ).classes("text-xs")
+            provider_prod_confirm = ui.checkbox("I confirm changing this template in PRODUCTION")
+            with ui.row().classes("gap-2"):
+                provider_save_button = ui.button("Save", color="primary")
+                ui.button("Cancel", on_click=provider_dialog.close, color="gray")
+
+        async def handle_open_provider_dialog() -> None:  # pragma: no cover
+            tmpl = dict(selected_template)
+            env = tmpl.get("environment_value")
+            if not tmpl.get("id") or not env:
+                ui.notify("Select a template from the table first", color="red")
+                return
+            providers = await list_provider_details(env)
+            svc_provider = tmpl.get("_service_provider_id")
+            provider_select.set_options(provider_options(providers, tmpl.get("template_type"), svc_provider))
+            provider_select.value = None
+            current = tmpl.get("_provider_id")
+            provider_template_label.text = f"Template: {tmpl.get('_full_name')} ({tmpl['id']})"
+            provider_current_label.text = (
+                f"Current: {provider_label(current, svc_provider, {p.id: p for p in providers})}"
+            )
+            protected = await is_env_protected(env)
+            provider_prod_confirm.value = False
+            provider_prod_confirm.set_visibility(protected)
+            if protected:
+                provider_env_banner.text = f"PRODUCTION ENVIRONMENT -- {env}"
+                provider_env_banner.classes(replace="w-full p-2 rounded text-sm bg-red-600 text-white font-bold")
+            else:
+                provider_env_banner.text = f"Environment: {env}"
+                provider_env_banner.classes(replace="w-full p-2 rounded text-sm bg-gray-200 text-gray-800")
+            # Pin the target at open so a table refresh or new selection can't redirect the save.
+            provider_target.clear()
+            provider_target.update(tmpl)
+            provider_dialog.open()
+
+        async def handle_save_provider() -> None:  # pragma: no cover
+            tmpl = dict(provider_target)
+            env = tmpl["environment_value"]
+            changed, new_value = resolve_selection_change(tmpl.get("_provider_id"), provider_select.value)
+            if not changed:
+                ui.notify("Pick a different provider, or Cancel", color="warning")
+                return
+            # Re-resolved at submit so a stale banner can't skip the confirmation.
+            if await is_env_protected(env) and not provider_prod_confirm.value:
+                ui.notify("Confirm the production checkbox to change this template", color="red")
+                return
+            if not await ensure_admin_auth(env, sync_label):
+                return
+            api = await build_api_client(env)
+            try:
+                # Refresh the service first: the removal guard below must not rely on a stale sync snapshot.
+                live_service = await api.get_service(tmpl["service_id"])
+                if not isinstance(live_service, dict) or live_service.get("id") != tmpl["service_id"]:
+                    ui.notify("Could not read the template's service from the API. Nothing was changed.", color="red")
+                    return
+                await upsert_services([live_service], env)
+                if new_value is None and not service_provider_id(live_service, tmpl.get("template_type")):
+                    ui.notify(
+                        "The service has no provider, so removing this one would fail every send. Nothing was changed.",
+                        color="red",
+                    )
+                    await refresh_if_needed(render_table)
+                    return
+                resp = await api.update_template_provider(tmpl["service_id"], tmpl["id"], new_value)
+            except httpx.HTTPStatusError as exc:
+                if exc.response is not None and exc.response.status_code == 401:
+                    handle_unauthorized(sync_label, env)
+                    return
+                ui.notify(f"Failed to update template: {format_http_error(exc)}", color="red")
+                return
+            except Exception as exc:  # noqa: BLE001 - surface any failure in the UI
+                ui.notify(f"Error updating template: {exc}", color="red")
+                return
+            if not provider_update_confirmed(resp, new_value):
+                ui.notify(
+                    "The API accepted the request but did not confirm the new provider. Sync templates to check.",
+                    color="warning",
+                    timeout=0,
+                    close_button=True,
+                )
+                provider_dialog.close()
+                return
+            version = ((resp or {}).get("data") or {}).get("version")
+            if await update_template_provider(tmpl["id"], env, new_value, version=version):
+                ui.notify("Template provider updated", color="green")
+            else:
+                ui.notify("Template updated, but cache is missing. Run sync to refresh.", color="warning")
+            provider_dialog.close()
+            await refresh_if_needed(render_table)
+
+        provider_save_button.on_click(handle_save_provider)
 
         # ------------------------------------------------------------------
         # Copy templates to another service in the same dev/staging environment.
@@ -387,7 +549,9 @@ async def templates_page() -> None:
 
         @ui.refreshable
         async def render_table() -> None:  # pragma: no cover
-            service_name_map = build_service_name_map(await list_services(get_view_environment()))
+            services = await list_services(get_view_environment())
+            service_name_map = build_service_name_map(services)
+            service_map = {(svc.id, svc.environment): svc for svc in services}
             selected_services = service_select.value or []
             selected_type = type_select.value
             rows = await list_templates(
@@ -406,6 +570,7 @@ async def templates_page() -> None:
                 ]
             comm_items = await list_communication_items(get_view_environment())
             comm_item_map = {(ci.id, ci.environment): ci for ci in comm_items}
+            provider_map = {p.id: p for p in await list_provider_details(get_view_environment())}
             columns = [
                 {"name": "id", "label": "ID", "field": "id"},
                 {"name": "environment", "label": "Environment", "field": "environment"},
@@ -414,6 +579,7 @@ async def templates_page() -> None:
                 {"name": "template_type", "label": "Type", "field": "template_type"},
                 {"name": "version", "label": "Version", "field": "version"},
                 {"name": "com_item", "label": "Com Item", "field": "com_item"},
+                {"name": "provider", "label": "Provider", "field": "provider"},
                 {"name": "archived", "label": "Archived", "field": "archived"},
                 {"name": "hidden", "label": "Hidden", "field": "hidden"},
                 {"name": "updated_at", "label": "Updated", "field": "updated_at"},
@@ -427,6 +593,9 @@ async def templates_page() -> None:
                     return ci.va_profile_item_id, ci.id, ci.name, ci.va_profile_item_id
                 return None, row.communication_item_id, None, None
 
+            def _svc_provider(row) -> str | None:
+                return service_provider_id(service_map.get((row.service_id, row.environment)), row.template_type)
+
             def _template_export_row(row) -> dict[str, Any]:
                 _, _, ci_name, ci_num = _resolve_comm_item(row)
                 return model_to_export_dict(
@@ -434,11 +603,13 @@ async def templates_page() -> None:
                     service_name=service_name_map.get(row.service_id, row.service_id),
                     communication_item_name=ci_name,
                     communication_item_va_profile_item_id=ci_num,
+                    provider_name=provider_label(row.provider_id, _svc_provider(row), provider_map),
                 )
 
             table_rows: list[dict[str, Any]] = []
             for row in rows:
                 com_display, ci_id, ci_name, ci_num = _resolve_comm_item(row)
+                svc_provider = _svc_provider(row)
                 table_rows.append(
                     {
                         "_row_key": make_row_key(row.id, row.environment),
@@ -455,6 +626,10 @@ async def templates_page() -> None:
                         "_comm_item_id": ci_id,
                         "_comm_item_name": ci_name,
                         "_comm_item_va_profile_item_id": ci_num,
+                        "provider": provider_label(row.provider_id, svc_provider, provider_map),
+                        "_provider_id": row.provider_id,
+                        "_service_provider_id": svc_provider,
+                        "_provider_title": row.provider_id or svc_provider or "No template or service provider",
                         "version": row.version,
                         "archived": row.archived,
                         "hidden": row.hidden,
@@ -466,6 +641,7 @@ async def templates_page() -> None:
             with ui.row().classes("w-full items-center"):
                 ui.button("Sync Templates", on_click=handle_sync_templates)
                 ui.button("Manage Communication Item", on_click=handle_open_comm_dialog, color="primary")
+                ui.button("Manage Provider", on_click=handle_open_provider_dialog, color="primary")
                 ui.button("Copy Templates", on_click=handle_open_copy_dialog, color="primary")
                 ui.space()
                 add_export_button(
@@ -499,6 +675,10 @@ async def templates_page() -> None:
             add_copyable_slots(table, table_rows)
             add_service_context_menu(table, column_name="service_id")
             add_comm_item_context_menu(table, column_name="com_item")
+            table.add_slot(
+                "body-cell-provider",
+                '<q-td :props="props"><span :title="props.row._provider_title">{{ props.value }}</span></q-td>',
+            )
 
         async def handle_template_search_event(e) -> None:  # pragma: no cover
             nonlocal template_search_query

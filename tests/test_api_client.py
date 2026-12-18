@@ -2151,6 +2151,32 @@ async def test_base_api_update_template_communication_item_raises():
         await NotificationAPI().update_template_communication_item("svc-1", "t1", None)
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("provider_id", ["prov-1", None])
+async def test_http_api_update_template_provider_sends_only_that_key(provider_id):
+    api = HttpNotificationAPI("https://api.example.com")
+    with patch.object(api.client, "post", return_value=_ok_post_response({"data": {"id": "t1"}})) as mock_post:
+        result = await api.update_template_provider("svc-1", "t1", provider_id)
+    mock_post.assert_called_once_with(
+        "https://api.example.com/service/svc-1/template/t1",
+        json={"provider_id": provider_id},
+        auth=None,
+    )
+    assert result == {"data": {"id": "t1"}}
+
+
+@pytest.mark.asyncio
+async def test_mock_api_update_template_provider():
+    result = await MockNotificationAPI().update_template_provider("svc-1", "t1", "prov-1")
+    assert result["data"] == {"id": "t1", "service": "svc-1", "provider_id": "prov-1"}
+
+
+@pytest.mark.asyncio
+async def test_base_api_update_template_provider_raises():
+    with pytest.raises(NotImplementedError):
+        await NotificationAPI().update_template_provider("svc-1", "t1", None)
+
+
 # --- template copy endpoints ---
 
 

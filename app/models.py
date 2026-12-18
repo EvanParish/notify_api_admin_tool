@@ -37,6 +37,9 @@ class Service(Base):
     crown: Mapped[bool | None] = mapped_column(Boolean, nullable=True)
     go_live_at: Mapped[str | None] = mapped_column(String, nullable=True)
     created_by: Mapped[str | None] = mapped_column(String, nullable=True)
+    # Fallback provider for templates with no provider_id; notification-api fails the send if both are null.
+    email_provider_id: Mapped[str | None] = mapped_column(String, nullable=True)
+    sms_provider_id: Mapped[str | None] = mapped_column(String, nullable=True)
 
     templates: Mapped[list["Template"]] = relationship(
         back_populates="service",
@@ -68,6 +71,7 @@ class Template(Base):
     created_by: Mapped[str | None] = mapped_column(String, nullable=True)
     reply_to_email: Mapped[str | None] = mapped_column(String, nullable=True)
     communication_item_id: Mapped[str | None] = mapped_column(String, nullable=True)
+    provider_id: Mapped[str | None] = mapped_column(String, nullable=True)
 
     service: Mapped[Service] = relationship(
         back_populates="templates",

@@ -271,6 +271,9 @@ async def test_migration_adds_missing_column(tmp_path):
             cols = await conn.execute(text("PRAGMA table_info(templates)"))
             col_names = {row[1] for row in cols}
             assert "communication_item_id" in col_names
+            assert "provider_id" in col_names
+            cols = await conn.execute(text("PRAGMA table_info(services)"))
+            assert {"email_provider_id", "sms_provider_id"} <= {row[1] for row in cols}
     finally:
         # Dispose this test's own engine: isolate_database only disposes the engine it
         # created, and an undisposed aiosqlite connection outlives this test's event loop,

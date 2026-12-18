@@ -59,8 +59,11 @@ from app.repository import (
     update_service,
     update_sms_sender,
     update_template_communication_item,
+    update_template_provider,
     upsert_api_keys,
     upsert_service_callbacks,
+    upsert_services,
+    upsert_templates,
     upsert_users,
 )
 
@@ -3147,3 +3150,38 @@ async def test_update_inbound_number_provider_auth_and_self_managed(initialized_
         record = (await session.execute(select(InboundNumber).where(InboundNumber.id == "n9"))).scalar_one()
         assert (record.provider, record.auth_parameter, record.self_managed) == ("twilio", "new-ref", True)
         assert record.number == "+15551230000"
+
+
+@pytest.mark.asyncio
+async def test_update_template_provider_sets_clears_and_handles_missing(initialized_db):
+    async with get_session() as session:
+        session.add(
+            Template(id="t1", service_id="s", environment="dev", name="T", template_type="sms", content="c", version=1)
+        )
+        await session.commit()
+
+    assert await update_template_provider("t1", "dev", "prov-1", version=2) is True
+    async with get_session() as session:
+        row = await session.get(Template, "t1")
+        assert (row.provider_id, row.version) == ("prov-1", 2)
+    assert await update_template_provider("t1", "dev", None) is True
+    async with get_session() as session:
+        assert (await session.get(Template, "t1")).provider_id is None
+    assert await update_template_provider("t1", "staging", "prov-1") is False
+
+
+@pytest.mark.asyncio
+async def test_upsert_templates_stores_provider_id(initialized_db):
+    await upsert_templates(
+        [{"id": "t1", "service": "s", "name": "T", "type": "sms", "content": "c", "provider_id": "prov-1"}], "dev"
+    )
+    async with get_session() as session:
+        assert (await session.get(Template, "t1")).provider_id == "prov-1"
+
+
+@pytest.mark.asyncio
+async def test_upsert_services_stores_provider_ids(initialized_db):
+    await upsert_services([{"id": "s1", "name": "S", "email_provider_id": "pe", "sms_provider_id": "ps"}], "dev")
+    async with get_session() as session:
+        svc = (await session.execute(select(Service).where(Service.id == "s1"))).scalars().one()
+        assert (svc.email_provider_id, svc.sms_provider_id) == ("pe", "ps")
